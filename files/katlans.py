@@ -59,7 +59,7 @@ def _pipeline(source: str, filename: str, root_dir: str = "") -> str:
     """source -> C source string"""
     lexer  = Lexer(source, filename)
     tokens = lexer.tokenise()
-    parser = Parser(tokens, filename)
+    parser = Parser(tokens, filename, source=source)
     ast    = parser.parse()
     gen    = CodeGen(RUNTIME_PATH, filename, root_dir)
     c_src  = gen.generate(ast)
@@ -332,7 +332,7 @@ def cmd_ast(args):
     try:
         lexer  = Lexer(source, filename)
         tokens = lexer.tokenise()
-        parser = Parser(tokens, filename)
+        parser = Parser(tokens, filename, source=source)
         ast    = parser.parse()
         pprint.pprint(ast)
     except KatlansError as e:
@@ -354,32 +354,40 @@ def cmd_test(args):
         tr = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tr)
         # Override sys.argv so test_runner's own argparse works correctly
-        test_argv = [runner]
-        if args.emit:
-            test_argv.append("--emit")
-        if args.list_only:
-            test_argv.append("--list")
-        if args.file:
-            test_argv.append(args.file)
+        test_argv = [runner] + _test_forward(args)
         sys.argv = test_argv
         try:
             tr.main()
         except SystemExit as e:
             sys.exit(e.code)
     else:
-        cmd = [sys.executable, runner]
-        if args.file:
-            cmd.append(args.file)
-        if args.emit:
-            cmd.append("--emit")
-        if args.list_only:
-            cmd.append("--list")
+        cmd = [sys.executable, runner] + _test_forward(args)
         result = subprocess.run(cmd)
         sys.exit(result.returncode)
 
 
+def _test_forward(args) -> list:
+    """Forward `katlans test` flags to the test runner's own CLI."""
+    out = []
+    if args.file:
+        out.append(args.file)
+    if args.emit:
+        out.append("--emit")
+    if args.force_exec:
+        out.append("--exec")
+    if args.fast:
+        out.append("--fast")
+    if args.interactive:
+        out.append("--interactive")
+    if args.update_golden:
+        out.append("--update-golden")
+    if args.list_only:
+        out.append("--list")
+    return out
+
+
 # ── Version & update URLs ────────────────────────────────────────────────
-KATLANS_VERSION = "1.7"
+KATLANS_VERSION = "1.8"
 
 # GitHub repo for updates (override with env var KATLANS_REPO)
 GITHUB_REPO = os.environ.get("KATLANS_REPO", "katlans/katlans")
@@ -596,7 +604,15 @@ Examples:
 
     t = sub.add_parser("test",   help="Run test suite")
     t.add_argument("file", nargs="?", default=None)
-    t.add_argument("--emit", action="store_true", help="Print generated C")
+    t.add_argument("--emit", action="store_true", help="Structural check only (no C compiler)")
+    t.add_argument("--exec", dest="force_exec", action="store_true",
+                   help="Compile and run the tests (default when gcc is available)")
+    t.add_argument("--fast", action="store_true",
+                   help="Skip slow/network/interactive tests")
+    t.add_argument("--interactive", action="store_true",
+                   help="Also run tests that block on human input")
+    t.add_argument("--update-golden", action="store_true",
+                   help="Snapshot current output into files/expected/")
     t.add_argument("--list", dest="list_only", action="store_true", help="List tests")
 
     s = sub.add_parser("setup",  help="One-time setup (install compiler, add to PATH)")

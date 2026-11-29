@@ -76,6 +76,6 @@ uirun <win> ::
 uidialog_info <"Katlans", "UI Demo Complete!"> ::
 
 ~ 10. Close
-uiclose <win> ::
+uiwin_close <win> ::
 
 display "UI Window Demo Complete!" ::

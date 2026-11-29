@@ -124,6 +124,7 @@ static const char *_k_current_test = "";
 static inline void k_test_begin(const char *name) {
     _k_current_test = name;
     _k_test.name = name;
+    printf(_K_BOLD "── %s ──" _K_RESET "\n", name);
 }
 
 static inline KVal *k_testcheck(KVal *cond, const char *expr_str) {
@@ -132,19 +133,37 @@ static inline KVal *k_testcheck(KVal *cond, const char *expr_str) {
         printf("  " _K_GREEN "✓" _K_RESET " %s\n", expr_str ? expr_str : "check");
     } else {
         _k_test.failed++;
-        printf("  " _K_RED "✗" _K_RESET " FAILED: %s (in %s)\n",
-               expr_str ? expr_str : "check", _k_current_test);
+        if (_k_current_test[0])
+            printf("  " _K_RED "✗ FAILED:" _K_RESET " %s (in %s)\n",
+                   expr_str ? expr_str : "check", _k_current_test);
+        else
+            printf("  " _K_RED "✗ FAILED:" _K_RESET " %s\n",
+                   expr_str ? expr_str : "check");
     }
     return kv_void();
 }
 
+/* Print the summary. Returns the number of failed checks so callers can
+   decide the process exit code — a failing suite must fail the run. */
 static inline KVal *k_testrun_summary(void) {
+    int total = _k_test.passed + _k_test.failed;
     printf("\n" _K_BOLD "Test Results:" _K_RESET "\n");
     printf("  " _K_GREEN "Passed: %d" _K_RESET "\n", _k_test.passed);
     if (_k_test.failed > 0)
-        printf("  " _K_RED "Failed: %d" _K_RESET "\n", _k_test.failed);
+        printf("  " _K_RED "Failed: %d" _K_RESET "  (of %d)\n", _k_test.failed, total);
     else
-        printf("  " _K_GREEN "All tests passed! 🎉" _K_RESET "\n");
+        printf("  " _K_GREEN "All tests passed! (%d)" _K_RESET "\n", total);
+    return kv_int((long long)_k_test.failed);
+}
+
+/* testrun() :: — end of suite: report, then exit non-zero if anything failed.
+   This is what lets an external harness (CI) detect a red suite. */
+static inline KVal *k_testrun(void) {
+    k_testrun_summary();
+    if (_k_test.failed > 0) {
+        fflush(stdout);
+        exit(1);
+    }
     return kv_void();
 }
 

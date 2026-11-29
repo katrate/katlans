@@ -24,7 +24,7 @@ env:
   PYTHON_VERSION: "3.12"
 
 jobs:
-  # ── Test on all platforms ──────────────────────────────────────────────────
+  # ── Compile AND execute every .kl test ──────────────────────────────────────
   test:
     strategy:
       fail-fast: false
@@ -42,12 +42,46 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Run test suite
+
+      # Windows runners ship without a C compiler; this is the same auto-download
+      # end users get, so the installer is exercised on every build too.
+      - name: Ensure C compiler (Windows)
+        if: runner.os == 'Windows'
+        run: python files/katlans.py setup
+
+      - name: Test suite (compile + run, fast subset)
+        run: python files/test_runner.py --fast
+
+      # Catches typos in builtins and undefined variables before they can be
+      # silently dropped from the generated C.
+      - name: Pipeline audit (every .kl file)
+        run: python files/bootstrap_check.py
+
+  # ── Full suite incl. network tests (Linux only, one job to keep it cheap) ──
+  full-suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Full test suite (skips tests needing a human)
         run: python files/test_runner.py
+
+  # ── Self-hosting: reference compiler vs Katlans-written compiler ───────────
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Verify bootstrap
+        run: python files/bootstrap_check.py
 
   # ── Build standalone katlans.exe (Windows only) ───────────────────────────
   build:
-    needs: test
+    needs: [test, full-suite, bootstrap]
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
@@ -82,14 +116,23 @@ jobs:
             --add-data "files/src;src" `
             --add-data "files/runtime;runtime" `
             --add-data "files/test_runner.py;." `
+            --add-data "files/bootstrap_check.py;." `
+            --add-data "files/expected;expected" `
             --add-data "files/hello.kl;." `
             --add-data "files/control.kl;." `
             --add-data "files/functions.kl;." `
             --add-data "files/test_all.kl;." `
+            --add-data "files/test_design.kl;." `
+            --add-data "files/test_game.kl;." `
+            --add-data "files/test_ml.kl;." `
             --add-data "files/test_phase2.kl;." `
             --add-data "files/test_phase3.kl;." `
             --add-data "files/test_phase4.kl;." `
             --add-data "files/test_phase5.kl;." `
+            --add-data "files/test_ui.kl;." `
+            --add-data "files/test_use_lib.kl;." `
+            --add-data "files/test_use_main.kl;." `
+            --add-data "files/test_vis.kl;." `
             --hidden-import src.lexer `
             --hidden-import src.parser `
             --hidden-import src.codegen `

@@ -124,6 +124,8 @@ BUILTIN_MAP = {
 
     # ── Testing (test prefix) ──────────────────────
     "testcheck":  "k_testcheck",
+    "testrun":    "k_testrun",
+    "testrun_summary": "k_testrun_summary",
 
     # ── Date & Time (dt prefix) ────────────────────
     "dtnow":     "k_dtnow",      "dtdate":    "k_dtdate",
@@ -398,6 +400,7 @@ class CodeGen:
         self._indent   = 0
         self._lines: list[str] = []
         self._func_names: set[str] = set()
+        self._class_names: set[str] = set()
         self._forward_decls: list[str] = []
         # Track declared variable names per scope to emit KVal* on first use
         self._declared: list[set] = [set()]   # stack of scopes
@@ -418,6 +421,21 @@ class CodeGen:
 
     def _declare(self, name: str):
         self._declared[-1].add(name)
+
+    def _is_known_name(self, name: str) -> bool:
+        """Is this identifier bound to something we can emit a C reference to?
+
+        Resolving this in the compiler (instead of letting gcc complain) is
+        what turns 'undefined variable' from a confusing message about a temp
+        .c file into a proper Katlans error with a line and column.
+        """
+        if name in ("self", "PI", "E"):
+            return True
+        if self._is_declared(name):
+            return True
+        if name in self._func_names or name in self._class_names:
+            return True
+        return False
 
     # ── Output helpers ────────────────────────────────────────────────────
 
@@ -459,6 +477,9 @@ class CodeGen:
         for node in program.body:
             if isinstance(node, UseStmt):
                 self._gen_use_prepare(node)
+
+        # Class names must be known before any body references them
+        self._collect_names(program.body)
 
         # Emit all function declarations (direct + from UseStmt bodies)
         for node in program.body:
@@ -507,6 +528,14 @@ class CodeGen:
                 params = ", ".join(["KVal*"] * len(node.params))
                 self._forward_decls.append(f"KVal* kf_{node.name}({params});")
 
+    def _collect_names(self, body: list):
+        """Collect top-level class names so identifiers resolve during codegen."""
+        for node in body:
+            if isinstance(node, ClassDecl):
+                self._class_names.add(node.name)
+            elif isinstance(node, UseStmt):
+                self._collect_names(node.body)
+
     # ── Statement dispatch ─────────────────────────────────────────────────
 
     def _gen_stmt(self, node):
@@ -540,16 +569,23 @@ class CodeGen:
                 self._emit(f"kf_{node.name}({args_c});")
         elif isinstance(node, BuiltinCall):
             if node.func == "testcheck":
-                args_c = ", ".join(self._gen_expr(a) for a in node.args)
-                self._emit(f"k_testcheck({args_c}, \"<expr>\");")
+                self._emit(f"{self._testcheck_call(node)};")
             else:
                 c = BUILTIN_MAP.get(node.func)
                 if c:
                     args_c = ", ".join(self._gen_expr(a) for a in node.args)
                     self._emit(f"{c}({args_c});")
+                else:
+                    # Never silently drop a call: a typo'd builtin must be a
+                    # compile error, not a statement that vanishes.
+                    hint = self._builtin_suggestion(node.func)
+                    msg = f"Unknown built-in: '{node.func}'"
+                    if hint:
+                        msg += f" (did you mean '{hint}'?)"
+                    self._error(msg, node)
         elif isinstance(node, TestDecl):
             # Emit test body inline (tests execute in main)
-            self._emit(f"/* test: {node.name} */")
+            self._emit(f'k_test_begin("{node.name}");')
             for s in node.body:
                 self._gen_stmt(s)
         elif isinstance(node, UseStmt):
@@ -861,7 +897,7 @@ class CodeGen:
         try:
             lexer = Lexer(src, filen)
             tokens = lexer.tokenise()
-            parser = Parser(tokens, filen)
+            parser = Parser(tokens, filen, source=src)
             included_ast = parser.parse()
         except Exception as e:
             self._emit(f"/* Error parsing '{node.filepath}': {e} */")
@@ -907,6 +943,8 @@ class CodeGen:
         if isinstance(node, Identifier):
             if node.name == "PI": return "K_PI"
             if node.name == "E":  return "K_E"
+            if not self._is_known_name(node.name):
+                self._error(f"Undefined variable: '{node.name}'", node)
             return node.name
 
         if isinstance(node, MemberAccess):
@@ -989,11 +1027,27 @@ class CodeGen:
             self._error(f"Unknown operator: {node.op}", node)
         return result
 
+    def _testcheck_call(self, node) -> str:
+        """Emit a testcheck that remembers which expression it asserted."""
+        args_c = ", ".join(self._gen_expr(a) for a in node.args)
+        text = node.text or args_c
+        escaped = (text.replace("\\", "\\\\").replace('"', '\\"')
+                        .replace("\n", "\\n").replace("\r", "").replace("\t", "\\t"))
+        return f"k_testcheck({args_c}, \"{escaped}\")"
+
+    @staticmethod
+    def _builtin_suggestion(name: str):
+        """Closest known builtin name, for typo hints (e.g. uiclose -> uiwin_close)."""
+        import difflib
+        names = list(dict.fromkeys(list(BUILTIN_MAP) + list(VOID_BUILTINS) +
+                                   ["testcheck", "testrun"]))
+        hits = difflib.get_close_matches(name, names, n=1, cutoff=0.62)
+        return hits[0] if hits else None
+
     def _gen_builtin(self, node: BuiltinCall) -> str:
         fn = node.func
         if fn == "testcheck":
-            args_c = ", ".join(self._gen_expr(a) for a in node.args)
-            return f"k_testcheck({args_c}, \"<expr>\")"
+            return self._testcheck_call(node)
 
         c  = BUILTIN_MAP.get(fn)
         if c:
@@ -1006,7 +1060,11 @@ class CodeGen:
         if fn == "range":
             return "kv_void()"  # range is handled in for-range directly
 
-        self._error(f"Unknown built-in: '{fn}'", node)
+        hint = self._builtin_suggestion(fn)
+        msg = f"Unknown built-in: '{fn}'"
+        if hint:
+            msg += f" (did you mean '{hint}'?)"
+        self._error(msg, node)
 
     def _gen_inline_dict(self, node: DictLiteral) -> str:
         # Emit as a compound statement expression using GCC extension

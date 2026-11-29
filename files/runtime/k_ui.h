@@ -6,6 +6,26 @@
 #include <stdio.h>
 #include <math.h>
 
+/* ── Headless mode ──────────────────────────────────────────────────────────
+   Modal dialogs wait for a human: a MessageBox needs a click, an ncurses popup
+   needs a keypress. When there is no human — CI, a piped script, a test
+   harness — that wait is an infinite hang. So detect "no interactive terminal"
+   and print the dialog instead. KATLANS_HEADLESS=1 forces it on, =0 forces it
+   off. */
+#ifdef _WIN32
+#include <io.h>
+#define _KUI_ISATTY() _isatty(_fileno(stdin))
+#else
+#include <unistd.h>
+#define _KUI_ISATTY() isatty(fileno(stdin))
+#endif
+
+static int _kui_headless(void){
+    const char *e=getenv("KATLANS_HEADLESS");
+    if(e&&*e&&strcmp(e,"0")!=0)return 1;
+    return _KUI_ISATTY()?0:1;
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
  *  Windows — Win32 GUI (real popup windows)
  * ═══════════════════════════════════════════════════════════════════════════ */
@@ -234,9 +254,11 @@ static inline KVal *k_uiplace(KVal *v,KVal *x,KVal *y){
 /* ── Dialogs (real Windows message boxes) ────────────────────── */
 
 static inline KVal *k_uidialog_info(KVal *title,KVal *msg){
+    if(_kui_headless()){printf("[dialog %s] %s\n",title->s,msg->s);return kv_void();}
     MessageBox(_kmain_hwnd,msg->s,title->s,MB_OK|MB_ICONINFORMATION);return kv_void();
 }
 static inline KVal *k_uidialog_ask(KVal *title,KVal *msg){
+    if(_kui_headless()){printf("[dialog %s] %s [Y/n] -> Y\n",title->s,msg->s);return kv_bool(true);}
     int r=MessageBox(_kmain_hwnd,msg->s,title->s,MB_YESNO|MB_ICONQUESTION);
     return kv_bool(r==IDYES);
 }
@@ -326,9 +348,9 @@ static inline KVal *k_uislider_set(KVal *v,KVal *n){_v2w(v)->slider_val=(int)n->
 static inline KVal *k_uipack(KVal *v){(void)v;return kv_void();}
 static inline KVal *k_uigrid(KVal *v,KVal *r,KVal *c){KWidget *w=_v2w(v);w->y=(int)r->i;w->x=(int)c->i;return kv_void();}
 static inline KVal *k_uiplace(KVal *v,KVal *x,KVal *y){KWidget *w=_v2w(v);w->x=(int)x->i;w->y=(int)y->i;return kv_void();}
-static inline KVal *k_uidialog_info(KVal *title,KVal *msg){_kui_init();int r,c;getmaxyx(stdscr,r,c);int w=(int)strlen(msg->s)+8,h=5;WINDOW *d=newwin(h,w,(r-h)/2,(c-w)/2);box(d,0,0);mvwprintw(d,0,2," %s ",title->s);mvwprintw(d,2,2,"%s",msg->s);mvwprintw(d,3,w/2-2,"[OK]");wrefresh(d);nodelay(stdscr,FALSE);wgetch(d);nodelay(stdscr,TRUE);delwin(d);refresh();return kv_void();}
-static inline KVal *k_uidialog_ask(KVal *title,KVal *msg){_kui_init();int r,c;getmaxyx(stdscr,r,c);int w=(int)strlen(msg->s)+12,h=6;WINDOW *d=newwin(h,w,(r-h)/2,(c-w)/2);box(d,0,0);mvwprintw(d,0,2," %s ",title->s);mvwprintw(d,2,2,"%s",msg->s);mvwprintw(d,4,2,"[Y]es  [N]o");wrefresh(d);nodelay(stdscr,FALSE);int ch=wgetch(d);nodelay(stdscr,TRUE);delwin(d);refresh();return kv_bool(ch=='y'||ch=='Y');}
-static inline KVal *k_uidialog_input(KVal *prompt){_kui_init();int r,c;getmaxyx(stdscr,r,c);int pw=(int)strlen(prompt->s)+20;WINDOW *d=newwin(5,pw,(r-5)/2,(c-pw)/2);box(d,0,0);mvwprintw(d,1,2,"%s",prompt->s);mvwprintw(d,2,2,"> ");wrefresh(d);char buf[256]="";nodelay(stdscr,FALSE);echo();wgetnstr(d,buf,254);noecho();nodelay(stdscr,TRUE);delwin(d);refresh();return kv_str(buf);}
+static inline KVal *k_uidialog_info(KVal *title,KVal *msg){if(_kui_headless()){printf("[dialog %s] %s\n",title->s,msg->s);return kv_void();}_kui_init();int r,c;getmaxyx(stdscr,r,c);int w=(int)strlen(msg->s)+8,h=5;WINDOW *d=newwin(h,w,(r-h)/2,(c-w)/2);box(d,0,0);mvwprintw(d,0,2," %s ",title->s);mvwprintw(d,2,2,"%s",msg->s);mvwprintw(d,3,w/2-2,"[OK]");wrefresh(d);nodelay(stdscr,FALSE);wgetch(d);nodelay(stdscr,TRUE);delwin(d);refresh();return kv_void();}
+static inline KVal *k_uidialog_ask(KVal *title,KVal *msg){if(_kui_headless()){printf("[dialog %s] %s [Y/n] -> Y\n",title->s,msg->s);return kv_bool(true);}_kui_init();int r,c;getmaxyx(stdscr,r,c);int w=(int)strlen(msg->s)+12,h=6;WINDOW *d=newwin(h,w,(r-h)/2,(c-w)/2);box(d,0,0);mvwprintw(d,0,2," %s ",title->s);mvwprintw(d,2,2,"%s",msg->s);mvwprintw(d,4,2,"[Y]es  [N]o");wrefresh(d);nodelay(stdscr,FALSE);int ch=wgetch(d);nodelay(stdscr,TRUE);delwin(d);refresh();return kv_bool(ch=='y'||ch=='Y');}
+static inline KVal *k_uidialog_input(KVal *prompt){if(_kui_headless()){printf("%s\n> ",prompt->s);fflush(stdout);char _b[256]="";if(fgets(_b,256,stdin)){size_t _n=strlen(_b);if(_n&&_b[_n-1]=='\n')_b[_n-1]=0;}return kv_str(_b);}_kui_init();int r,c;getmaxyx(stdscr,r,c);int pw=(int)strlen(prompt->s)+20;WINDOW *d=newwin(5,pw,(r-5)/2,(c-pw)/2);box(d,0,0);mvwprintw(d,1,2,"%s",prompt->s);mvwprintw(d,2,2,"> ");wrefresh(d);char buf[256]="";nodelay(stdscr,FALSE);echo();wgetnstr(d,buf,254);noecho();nodelay(stdscr,TRUE);delwin(d);refresh();return kv_str(buf);}
 static inline KVal *k_uiclip_set(KVal *v){strncpy(_k_clip,v->s,4095);return kv_void();}
 static inline KVal *k_uiclip_get(void){return kv_str(_k_clip);}
 static inline KVal *k_uivar_str(KVal *d){return kv_str(d?d->s:"");}

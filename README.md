@@ -317,8 +317,10 @@ struct KVal {
 | `katlans run hello.kl` | Compile .kl → C → binary → execute |
 | `katlans build hello.kl -o hello` | Compile .kl → standalone binary |
 | `katlans emit hello.kl` | Print generated C source |
-| `katlans test` | Run all 8 test files |
+| `katlans test` | Run all test files (compiles + executes them) |
 | `katlans test hello.kl` | Run a specific test |
+| `katlans test --fast` | Skip network / interactive tests |
+| `katlans test --emit` | Structural check only (no C compiler needed) |
 | `katlans tokens hello.kl` | Debug: print token stream |
 | `katlans ast hello.kl` | Debug: print AST |
 | `katlans setup` | One-time setup (check Python, download compiler, add to PATH) |
@@ -390,7 +392,25 @@ python -m PyInstaller --onefile --name katlans \
 
 ## 9. Test Suite
 
-The test runner (`files/test_runner.py`) runs all 8 `.kl` files through the emit pipeline:
+The test runner (`files/test_runner.py`) has two modes:
+
+| Mode | What it does | Needs a C compiler? |
+|------|--------------|---------------------|
+| `--exec` | Compiles the `.kl` file to a real binary, **runs it**, and fails on a non-zero exit or any failed `testcheck` | yes |
+| `--emit` | Structural check only — the emitted C must contain `#include`, `int main(void)`, `return 0;` | no |
+
+`--exec` is the default whenever a compiler is found; without one the runner
+says so loudly instead of pretending the tests passed.
+
+```bash
+python files/test_runner.py             # compile + run everything
+python files/test_runner.py --fast      # skip network/interactive tests
+python files/test_runner.py --emit      # structural check only (no gcc)
+python files/test_runner.py hello.kl    # run a single test
+python files/test_runner.py --update-golden   # snapshot current output
+```
+
+**Test files** (`files/`):
 
 | Test File | Phase | What it Tests |
 |-----------|-------|---------------|
@@ -401,9 +421,42 @@ The test runner (`files/test_runner.py`) runs all 8 `.kl` files through the emit
 | `test_phase2.kl` | 2 — Core | Template strings, string/list/dict methods, classes, builtins |
 | `test_phase3.kl` | 3 — Standard Lib | File I/O, OS, regex, JSON, crypto, CLI, testing framework |
 | `test_phase4.kl` | 4 — Extended | DateTime, networking, concurrency, data structures |
-| `test_phase5.kl` | 5 — Power Modules | ML tensors/models, finance indicators/portfolio, game sprites, UI widgets, VIS camera/face |
+| `test_phase5.kl` | 5 — Power Modules | ML tensors/models, finance, game sprites, UI widgets, VIS |
+| `test_design.kl`, `test_game*.kl`, `test_ml.kl`, `test_ui*.kl`, `test_use_*.kl`, `test_vis.kl` | — | Individual module tests |
 
-**Validation:** Each test checks that the generated C includes `#include "katlans.h"`, `int main(void)`, and `return 0;`.
+**Golden files** — `files/expected/<test>.out` holds the expected stdout for
+deterministic tests. When a golden file exists the output is compared line by
+line, so any behaviour change is caught even if the program still exits 0.
+
+**Classification** — `test_phase4/5`, `test_ui`, `test_vis` touch the network or
+camera and are skipped by `--fast`. `test_ui_window.kl` opens a real window and
+waits for a human, so it only runs with `--interactive`.
+
+### Assertions
+
+```katlans
+test dec <mathTest> |>
+    testcheck <2 + 2 == 4> ::
+    testcheck <Slen("hello") == 5> ::
+<|::
+testrun() ::          ~ prints a summary and exits 1 if anything failed
+```
+
+A failing `testcheck` prints the **original source text** of the assertion, not
+`<expr>`, and `testrun()` exits non-zero so CI can detect it.
+
+### Headless mode
+
+Modal dialogs (`uidialog_*`) block until a human clicks them — an infinite hang
+on CI. When stdin is not a TTY (or `KATLANS_HEADLESS=1` is set) they print
+their message instead and return a default value.
+
+### Bootstrap check
+
+`python files/bootstrap_check.py` emits C for every `.kl` file — catching
+unknown built-ins and undefined variables at compile time — and, once the
+Katlans-written compiler exists in `files/klc/`, diffs its output against the
+Python reference byte for byte.
 
 ---
 

@@ -193,6 +193,9 @@ class FuncCall(Node):
 class BuiltinCall(Node):
     func:   str  = ""
     args:   list = field(default_factory=list)
+    # Original source text of the argument, used so `testcheck` failures
+    # report the assertion that actually failed instead of "<expr>".
+    text:   str  = ""
 
 
 # ── Classes ───────────────────────────────────────────────────────────────────

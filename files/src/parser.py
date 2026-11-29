@@ -7,11 +7,44 @@ from .errors import ParseError
 
 
 class Parser:
-    def __init__(self, tokens: list[Token], filename: str = "<stdin>"):
+    def __init__(self, tokens: list[Token], filename: str = "<stdin>", source: str = None):
         self.tokens      = tokens
         self.pos         = 0
         self.filename    = filename
+        self.source      = source    # raw source, kept so we can quote assertions back
+        self._line_starts = None     # lazily computed char offset of each line
         self._angle_depth = 0   # track <> nesting to know when > closes bracket
+
+    def _char_offset(self, line: int, col: int) -> int:
+        """Map a 1-based (line, col) position to an offset into self.source."""
+        if self.source is None:
+            return -1
+        if self._line_starts is None:
+            starts, pos = [0], 0
+            for ln in self.source.splitlines(keepends=True):
+                pos += len(ln)
+                starts.append(pos)
+            self._line_starts = starts
+        if line - 1 >= len(self._line_starts):
+            return -1
+        return self._line_starts[line - 1] + max(0, col - 1)
+
+    def _slice_source(self, start_tok: Token, end_tok: Token) -> str:
+        """Raw source text from start_tok up to (but not including) end_tok.
+
+        end_tok is an exclusive boundary — pass the token that follows the
+        region (e.g. the closing '>' of an assertion). Using the next token as
+        the boundary is what keeps quoted strings intact: a string token's
+        value excludes its quotes, so adding len(value) to its own offset
+        would clip the trailing quote off.
+        """
+        if self.source is None or start_tok is None or end_tok is None:
+            return ""
+        a = self._char_offset(start_tok.line, start_tok.col)
+        b = self._char_offset(end_tok.line, end_tok.col)
+        if a < 0 or b < 0 or b < a:
+            return ""
+        return self.source[a:min(b, len(self.source))]
 
     # ── Token helpers ─────────────────────────────────────────────────────
 
@@ -524,17 +557,22 @@ class Parser:
     def _parse_testcheck(self):
         tok = self._advance()   # testcheck
         self._expect(TT.LT_OP); self._angle_depth += 1
+        first_tok = self._cur()          # first token of the assertion
         expr = self._parse_expr()
         self._angle_depth -= 1; self._expect(TT.GT_OP)
+        gt_tok = self.tokens[self.pos - 1] if self.pos > 0 else None
         self._expect_dcolon()
-        return BuiltinCall(func="testcheck", args=[expr], line=tok.line, col=tok.col)
+        # Keep the original source text so a failure reports the real assertion.
+        text = self._slice_source(first_tok, gt_tok).strip()
+        return BuiltinCall(func="testcheck", args=[expr], text=text,
+                           line=tok.line, col=tok.col)
     
     def _parse_testrun(self):
         tok = self._advance()   # testrun
         self._expect(TT.LPAREN)
         self._expect(TT.RPAREN)
         self._expect_dcolon()
-        return BuiltinCall(func="testrun_summary", args=[], line=tok.line, col=tok.col)
+        return BuiltinCall(func="testrun", args=[], line=tok.line, col=tok.col)
 
     # ── Identifier-led statement ───────────────────────────────────────────
     # x = expr ::

@@ -31,6 +31,6 @@ uicheck_set <chk, true> ::
 ~ We run it once to draw it to the terminal screen.
 uirun <win> ::
 dtwait <2, "s"> :: ~ Wait 2 seconds so user can see it
-uiclose <win> ::
+uiwin_close <win> ::
 
 display "UI Tests Complete!" ::
