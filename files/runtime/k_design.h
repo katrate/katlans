@@ -578,6 +578,8 @@ static inline KVal *k_ds_screen_size(void){
  * ═══════════════════════════════════════════════════════════════════════════ */
 #else
 
+#include <unistd.h>   /* isatty — see _kds_echo() */
+
 static inline KVal *k_ds_color(KVal *c){(void)c;return kv_int(0xFFFFFF);}
 static inline KVal *k_ds_color_rgb(KVal *r,KVal *g,KVal *b){(void)r;(void)g;(void)b;return kv_int(0);}
 static inline KVal *k_ds_color_hex(KVal *h){(void)h;return kv_int(0);}
@@ -598,13 +600,19 @@ static inline KVal *k_ds_gradient(KVal *x,KVal *y,KVal *w,KVal *h,KVal *c1,KVal 
 static inline KVal *k_ds_shadow(KVal *x,KVal *y,KVal *w,KVal *h,KVal *blur,KVal *col){
     (void)x;(void)y;(void)w;(void)h;(void)blur;(void)col;return kv_void();
 }
+/* Windows draws text into a real window. There is no window here, so the text
+   is echoed to the terminal instead — but only when a human is actually
+   watching one. Dumping it into a captured run would make the golden output
+   depend on the platform rather than on the program. */
+static int _kds_echo(void){return isatty(fileno(stdout));}
+
 static inline KVal *k_ds_text(KVal *x,KVal *y,KVal *t,KVal *col,KVal *size){
     (void)x;(void)y;(void)col;(void)size;
-    if(t)printf("%s",t->s);return kv_void();
+    if(t&&_kds_echo())printf("%s",t->s);return kv_void();
 }
 static inline KVal *k_ds_text_bold(KVal *x,KVal *y,KVal *t,KVal *col,KVal *size){
     (void)x;(void)y;(void)col;(void)size;
-    if(t)printf("%s",t->s);return kv_void();
+    if(t&&_kds_echo())printf("%s",t->s);return kv_void();
 }
 static inline KVal *k_ds_text_measure(KVal *t,KVal *size){
     (void)size;KVal *r=kv_dict();
