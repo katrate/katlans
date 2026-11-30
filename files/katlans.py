@@ -367,22 +367,23 @@ def cmd_test(args):
 
 
 def _test_forward(args) -> list:
-    """Forward `katlans test` flags to the test runner's own CLI."""
+    """Forward `katlans test` flags to the test runner's own CLI.
+
+    Every flag is read with getattr() because `cmd_setup` calls `cmd_test`
+    with a stub args object that only defines a few of them.
+    """
     out = []
-    if args.file:
-        out.append(args.file)
-    if args.emit:
-        out.append("--emit")
-    if args.force_exec:
-        out.append("--exec")
-    if args.fast:
-        out.append("--fast")
-    if args.interactive:
-        out.append("--interactive")
-    if args.update_golden:
-        out.append("--update-golden")
-    if args.list_only:
-        out.append("--list")
+    for attr, flag in (("file", None), ("emit", "--emit"),
+                       ("force_exec", "--exec"), ("fast", "--fast"),
+                       ("interactive", "--interactive"),
+                       ("update_golden", "--update-golden"),
+                       ("list_only", "--list")):
+        val = getattr(args, attr, False)
+        if flag is None:
+            if val:
+                out.append(val)
+        elif val:
+            out.append(flag)
     return out
 
 

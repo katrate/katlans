@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#include <stdint.h>
 
 #ifdef _WIN32
 #include <direct.h>
@@ -24,10 +25,55 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
-#include <sys/sysinfo.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <pwd.h>
+#ifdef __linux__
+#include <sys/sysinfo.h>   /* Linux-only; macOS/BSD have no such header */
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#endif
+
+/* ── Portable uptime / memory ──────────────────────────────────────────────
+   sysinfo() is a Linux syscall. Everywhere else we use sysctl, and where
+   that is unavailable we report 0 rather than failing to compile. */
+static inline long long _k_os_uptime(void){
+#ifdef __linux__
+    struct sysinfo si; if(sysinfo(&si)==0) return (long long)si.uptime;
+    return 0;
+#elif defined(CTL_KERN) && defined(KERN_BOOTTIME)
+    struct timeval boot; size_t len=sizeof(boot);
+    int mib[2]={CTL_KERN,KERN_BOOTTIME};
+    if(sysctl(mib,2,&boot,&len,NULL,0)!=0) return 0;
+    long long up=(long long)time(NULL)-(long long)boot.tv_sec;
+    return up>0?up:0;
+#else
+    return 0;
+#endif
+}
+
+static inline void _k_os_mem(long long *total,long long *avail,long long *stotal,long long *sfree){
+#ifdef __linux__
+    struct sysinfo si;
+    if(sysinfo(&si)==0){
+        *total=(long long)si.totalram*si.mem_unit;
+        *avail=(long long)si.freeram*si.mem_unit;
+        *stotal=(long long)si.totalswap*si.mem_unit;
+        *sfree=(long long)si.freeswap*si.mem_unit;
+        return;
+    }
+    *total=*avail=*stotal=*sfree=0;
+#elif defined(__APPLE__)
+    uint64_t mem=0; size_t len=sizeof(mem);
+    if(sysctlbyname("hw.memsize",&mem,&len,NULL,0)!=0) mem=0;
+    *total=(long long)mem;
+    *avail=0;*stotal=0;*sfree=0;   /* macOS: no portable free/swap figures */
+#else
+    *total=*avail=*stotal=*sfree=0;
+#endif
+}
 #endif
 
 static inline KVal *k_osrun(KVal *cmd) {
@@ -138,17 +184,14 @@ static inline KVal *k_osram(void) {
     snprintf(buf,sizeof(buf),"%.1fGB",(double)ms.ullTotalPageFile/1e9); kdict_set(r->dict,"swap",kv_str(buf));
     snprintf(buf,sizeof(buf),"%.1fGB",(double)(ms.ullTotalPageFile-ms.ullAvailPageFile)/1e9); kdict_set(r->dict,"swapused",kv_str(buf));
 #else
-    struct sysinfo si; sysinfo(&si);
-    long long total = (long long)si.totalram * si.mem_unit;
-    long long free_ = (long long)si.freeram * si.mem_unit;
+    long long total,free_,stotal,sfree;
+    _k_os_mem(&total,&free_,&stotal,&sfree);
     long long used  = total - free_;
     char buf[32];
     snprintf(buf,sizeof(buf),"%.1fGB", total/1e9); kdict_set(r->dict,"total",kv_str(buf));
     snprintf(buf,sizeof(buf),"%.1fGB", used /1e9); kdict_set(r->dict,"used", kv_str(buf));
     snprintf(buf,sizeof(buf),"%.1fGB", free_/1e9); kdict_set(r->dict,"free", kv_str(buf));
     kdict_set(r->dict,"usage", kv_flt(total>0?(double)used/total*100:0));
-    long long stotal = (long long)si.totalswap * si.mem_unit;
-    long long sfree  = (long long)si.freeswap * si.mem_unit;
     snprintf(buf,sizeof(buf),"%.1fGB",stotal/1e9); kdict_set(r->dict,"swap",kv_str(buf));
     snprintf(buf,sizeof(buf),"%.1fGB",(stotal-sfree)/1e9); kdict_set(r->dict,"swapused",kv_str(buf));
 #endif
@@ -160,8 +203,7 @@ static inline KVal *k_osuptime(void) {
 #ifdef _WIN32
     long long up = (long long)(GetTickCount64() / 1000ULL);
 #else
-    struct sysinfo si; sysinfo(&si);
-    long long up = (long long)si.uptime;
+    long long up = _k_os_uptime();
 #endif
     long long d  = up / 86400; up %= 86400;
     long long h  = up / 3600;  up %= 3600;
@@ -180,8 +222,7 @@ static inline KVal *k_osboot(void) {
 #ifdef _WIN32
     long long up = (long long)(GetTickCount64() / 1000ULL);
 #else
-    struct sysinfo si; sysinfo(&si);
-    long long up = (long long)si.uptime;
+    long long up = _k_os_uptime();
 #endif
     time_t boot = time(NULL) - (time_t)up;
     char buf[64]; struct tm *t = localtime(&boot);

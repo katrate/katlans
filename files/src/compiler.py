@@ -76,7 +76,10 @@ class Compiler:
                     "-Wno-unused-variable",
                     "-Wno-unused-value",
                     "-Wno-implicit-function-declaration",
-                ] + (["-lws2_32", "-lcomctl32", "-lgdi32"] if os.name == "nt" else []),
+                # Windows: Win32 GUI + sockets. POSIX: ncurses backs both the
+                # TUI (k_ui.h) and the terminal game renderer (k_game.h).
+            ] + (["-lws2_32", "-lcomctl32", "-lgdi32"] if os.name == "nt"
+                 else ["-lncurses"]),
                 capture_output=True,
                 text=True,
             )
