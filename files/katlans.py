@@ -388,7 +388,7 @@ def _test_forward(args) -> list:
 
 
 # ── Version & update URLs ────────────────────────────────────────────────
-KATLANS_VERSION = "1.8"
+KATLANS_VERSION = "1.9"
 
 # GitHub repo for updates (override with env var KATLANS_REPO)
 GITHUB_REPO = os.environ.get("KATLANS_REPO", "katrate/katlans")

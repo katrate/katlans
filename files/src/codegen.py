@@ -67,6 +67,9 @@ BUILTIN_MAP = {
     # ── Cast ──────────────────────────────────────
     "I":      "k_I",       "F":      "k_F",        "S":     "k_S",
 
+    # ── Process control ───────────────────────────
+    "exit":   "k_exit",     "istty":  "k_istty",
+
     # ── File I/O (f prefix) ───────────────────────
     "fread":    "k_fread",    "fwrite":    "k_fwrite",
     "fadd":     "k_fadd",     "fdel":      "k_fdel",
@@ -500,8 +503,10 @@ class CodeGen:
                         self._gen_class_decl(n)
 
         # Main function — emit only statements (not func/class decls)
-        self._emit_raw("int main(void) {")
+        self._emit_raw("int main(int argc, char **argv) {")
         self._indent_in()
+        self._emit("_k_argc = argc;")
+        self._emit("_k_argv = argv;")
 
         for node in program.body:
             if not isinstance(node, (FuncDecl, ClassDecl)):
@@ -923,6 +928,27 @@ class CodeGen:
 
     # ── Expression codegen ────────────────────────────────────────────────
 
+    @staticmethod
+    def _c_string(value: str) -> str:
+        """Escape a Katlans string value into a C string literal body.
+
+        Anything that would break out of the literal (backslash, quote) or
+        break the line structure (newline, CR) must be escaped; other control
+        characters go through as 3-digit octal, which never eats a following
+        digit the way \\xHH would.
+        """
+        out = []
+        for ch in value:
+            if ch == "\\":   out.append("\\\\")
+            elif ch == '"':  out.append('\\"')
+            elif ch == "\n": out.append("\\n")
+            elif ch == "\r": out.append("\\r")
+            elif ch == "\t": out.append("\\t")
+            elif ord(ch) < 32 or ord(ch) == 127:
+                out.append("\\%03o" % ord(ch))
+            else:            out.append(ch)
+        return "".join(out)
+
     def _gen_expr(self, node) -> str:
         if isinstance(node, IntLiteral):
             return f"kv_int({node.value}LL)"
@@ -931,8 +957,7 @@ class CodeGen:
             return f"kv_flt({node.value})"
 
         if isinstance(node, StrLiteral):
-            escaped = node.value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
-            return f'kv_str("{escaped}")'
+            return f'kv_str("{self._c_string(node.value)}")'
 
         if isinstance(node, BoolLiteral):
             return f"kv_bool({'true' if node.value else 'false'})"

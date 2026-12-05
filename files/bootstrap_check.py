@@ -3,17 +3,23 @@
 Katlans bootstrap verifier.
 
 Stage 0 (always runs):
-    Emits C for every .kl file in files/. Any lexer/parser/codegen error —
-    including an unknown built-in or an undefined variable — fails the job.
-    This is the check that catches typos silently vanishing into the output.
+    Emits C for every .kl file in files/ and files/klc/. Any lexer/parser/
+    codegen error — including an unknown built-in or an undefined variable —
+    fails the job. This is the check that catches typos silently vanishing
+    into the output.
 
-Stage 1+ (runs once the Katlans-written compiler exists):
-    Compiles each .kl file twice — once with the Python reference compiler,
-    once with the Katlans-written compiler in files/klc/ — and diffs the C.
-    Self-hosting is only real if both compilers agree, byte for byte.
+Stage 1 (lexer, runs once files/klc/klex.kl exists):
+    Builds the Katlans-written lexer with the reference compiler, runs it on
+    every .kl file plus a set of edge cases, and diffs its stdout against
+    `python files/katlans.py tokens <file>` — byte for byte, exit code for
+    exit code. Self-hosting is only real if both agree exactly.
+
+Stage 2 (compiler, runs once files/klc/klc exists):
+    Emits C for every .kl file twice — once with the Python reference
+    compiler, once with the Katlans-written compiler — and diffs the C.
 
 Usage:
-    python bootstrap_check.py            # stage 0, plus stage 1 if klc exists
+    python bootstrap_check.py            # stage 0, plus whichever later stages exist
     python bootstrap_check.py --list     # show what would be checked
 """
 
@@ -28,15 +34,54 @@ ROOT = os.path.dirname(os.path.abspath(__file__))          # files/
 PROJECT = os.path.dirname(ROOT)                            # repo root
 REF_DIR = os.path.join(ROOT, "klc")                        # Katlans-written compiler
 KL = os.path.join(ROOT, "katlans.py")
+BUILD_DIR = os.path.join(ROOT, ".bootstrap")
 
 GREEN = "\033[32m" if sys.stdout.isatty() else ""
 RED = "\033[31m" if sys.stdout.isatty() else ""
 CYAN = "\033[36m" if sys.stdout.isatty() else ""
 RESET = "\033[0m" if sys.stdout.isatty() else ""
 
+# The reference must encode its stdout the same way the compiled lexer writes
+# raw bytes, otherwise a non-ASCII token value would differ purely by codec.
+REF_ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+
+# Synthetic sources that exercise the paths the corpus does not: comments of
+# both flavours, escapes, every operator spelling, and the two lexer errors.
+EDGE_CASES = {
+    "edge_empty.kl": "",
+    "edge_newlines.kl": "\n\n\n",
+    "edge_comments.kl": (
+        "~ single line comment\n"
+        "~~ multi\n"
+        "line comment ~~\n"
+        "~no space after tilde\n"
+    ),
+    "edge_badchar.kl": 'display "ok" ::\nint x = 5 @ ::\n',
+    "edge_unterminated.kl": 'display "oops\n',
+    "edge_escapes.kl": (
+        'lt a = "tab\\there" ::\n'
+        'lt b = "q\\"q and s\'s" ::\n'
+        'lt c = "back\\\\slash" ::\n'
+        'lt d = "cr\\rhere" ::\n'
+    ),
+    "edge_floats.kl": "display 1.0 ::\ndisplay 0.001 ::\ndisplay 3.14159 ::\n"
+                      "display 9.99 ::\ndisplay 100.0 ::\n",
+    "edge_ops.kl": (
+        "a = 1 ::\nb == 2 ::\nc => 3 ::\nd =< 4 ::\ne =\\ 5 ::\n"
+        "f && g ::\nh &+ i ::\nj !& k ::\nl /// 5 ::\nm // 2 ::\nn ++ o ::\n"
+    ),
+    "edge_keywords.kl": (
+        "fxn dec <f> <a, b> |> return a + b :: <|::\n"
+        "deta i belongs range(1; 3; 1) |> display i :: <|::\n"
+        "denta i < 3 |> i = i + 1 :: <|::\n"
+    ),
+}
+
 
 def all_kl_files():
-    return sorted(glob.glob(os.path.join(ROOT, "*.kl")))
+    files = sorted(glob.glob(os.path.join(ROOT, "*.kl")))
+    files += sorted(glob.glob(os.path.join(REF_DIR, "*.kl")))
+    return files
 
 
 def emit(path):
@@ -56,7 +101,7 @@ def stage0_emit_all(verbose=True):
     files = all_kl_files()
     bad = []
     for f in files:
-        name = os.path.basename(f)
+        name = os.path.relpath(f, ROOT)
         ok, res = emit(f)
         if ok:
             if verbose:
@@ -68,6 +113,102 @@ def stage0_emit_all(verbose=True):
             for line in res.splitlines()[-8:]:
                 print(f"        | {line}")
     return bad, files
+
+
+def build_klex():
+    """Compile files/klc/klex.kl with the reference compiler.
+
+    Returns the path to the binary, or None if it could not be built.
+    """
+    src = os.path.join(REF_DIR, "klex.kl")
+    if not os.path.exists(src):
+        return None
+    if os.path.exists(BUILD_DIR):
+        shutil.rmtree(BUILD_DIR)
+    os.makedirs(BUILD_DIR)
+    out = os.path.join(BUILD_DIR, "klex.exe" if os.name == "nt" else "klex")
+    r = subprocess.run([sys.executable, KL, "build", src, "-o", out],
+                       capture_output=True, text=True, timeout=300, cwd=PROJECT)
+    if r.returncode != 0 or not os.path.exists(out):
+        print(f"  {RED}FAIL{RESET} could not build klex.kl")
+        for line in (r.stderr or r.stdout).strip().splitlines()[-12:]:
+            print(f"        | {line}")
+        return None
+    return out
+
+
+def run_ref_tokens(path):
+    """stdout bytes + exit code of `katlans.py tokens <path>`."""
+    r = subprocess.run([sys.executable, KL, "tokens", path],
+                       capture_output=True, timeout=90, cwd=PROJECT, env=REF_ENV)
+    return r.stdout, r.returncode
+
+
+def run_klex_tokens(klex, path):
+    """stdout bytes + exit code of the compiled lexer."""
+    r = subprocess.run([klex, path], capture_output=True, timeout=90,
+                       cwd=PROJECT)
+    return r.stdout, r.returncode
+
+
+def _first_diffs(a, b, limit=4):
+    la = a.split(b"\n")
+    lb = b.split(b"\n")
+    out = []
+    for i in range(max(len(la), len(lb))):
+        x = la[i] if i < len(la) else b"<missing>"
+        y = lb[i] if i < len(lb) else b"<missing>"
+        if x != y:
+            out.append(f"line {i + 1}\n"
+                       f"        |   ref: {x!r}\n"
+                       f"        |   klex: {y!r}")
+            if len(out) >= limit:
+                out.append("        |   ...")
+                break
+    return out
+
+
+def stage1_lex(files):
+    """The Katlans-written lexer must reproduce the reference token stream."""
+    print(f"\n{CYAN}== Stage 1: Katlans-written lexer vs reference =={RESET}")
+    klex = build_klex()
+    if not klex:
+        print(f"  {CYAN}SKIPPED{RESET} - {os.path.relpath(os.path.join(REF_DIR, 'klex.kl'), PROJECT)} "
+              f"does not exist yet.")
+        return []
+
+    case_dir = os.path.join(BUILD_DIR, "cases")
+    os.makedirs(case_dir, exist_ok=True)
+    cases = list(files)
+    for name, src in EDGE_CASES.items():
+        p = os.path.join(case_dir, name)
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(src)
+        cases.append(p)
+    # A path that does not exist: the reference reports it and so must klex.
+    cases.append(os.path.join(case_dir, "definitely-not-here.kl"))
+
+    mismatched = []
+    for f in cases:
+        name = os.path.relpath(f, ROOT)
+        try:
+            ref_out, ref_rc = run_ref_tokens(f)
+            klex_out, klex_rc = run_klex_tokens(klex, f)
+        except subprocess.TimeoutExpired:
+            print(f"  {RED}FAIL{RESET} {name}: timed out")
+            mismatched.append(name)
+            continue
+
+        if ref_out == klex_out and ref_rc == klex_rc:
+            print(f"  {GREEN}OK{RESET}   {name}  identical tokens "
+                  f"(exit {ref_rc})")
+        else:
+            print(f"  {RED}DIFF{RESET} {name}  "
+                  f"(ref exit {ref_rc}, klex exit {klex_rc})")
+            for d in _first_diffs(ref_out, klex_out):
+                print(f"        | {d}")
+            mismatched.append(name)
+    return mismatched
 
 
 def find_klc():
@@ -82,24 +223,25 @@ def find_klc():
     return None
 
 
-def stage1_diff(files):
+def stage2_diff(files):
     """Reference compiler and self-hosted compiler must agree on every file."""
     klc = find_klc()
     if not klc:
-        print(f"\n{CYAN}[stage 1]{RESET} SKIPPED — the Katlans-written compiler "
-              f"does not exist yet ({os.path.relpath(REF_DIR, PROJECT)}/).")
+        print(f"\n{CYAN}== Stage 2: self-hosted compiler =={RESET}")
+        print(f"  {CYAN}SKIPPED{RESET} - the Katlans-written compiler "
+              f"does not exist yet ({os.path.relpath(REF_DIR, PROJECT)}).")
         print("          Implement it in Katlans, then this job starts "
               "diffing it against the Python reference.")
         return []
 
-    out_dir = os.path.join(ROOT, ".bootstrap")
+    out_dir = os.path.join(BUILD_DIR, "c-diff")
     if os.path.exists(out_dir):
         shutil.rmtree(out_dir)
     os.makedirs(out_dir)
 
     mismatched = []
     for f in files:
-        name = os.path.basename(f)
+        name = os.path.relpath(f, ROOT)
         ok_ref, ref_c = emit(f)
         if not ok_ref:
             print(f"  {RED}FAIL{RESET} {name}: reference compiler failed")
@@ -135,17 +277,20 @@ def main():
 
     if args.list:
         for f in all_kl_files():
-            print(f"  {os.path.basename(f)}")
+            print(f"  {os.path.relpath(f, ROOT)}")
+        for name in sorted(EDGE_CASES):
+            print(f"  .bootstrap/cases/{name}  (generated edge case)")
         return 0
 
     print(f"\n{CYAN}== Stage 0: full pipeline on every .kl file =={RESET}")
     bad, files = stage0_emit_all()
     print(f"\n  emit: {len(files) - len(bad)}/{len(files)} passed")
 
-    print(f"\n{CYAN}== Stage 1: self-hosted compiler =={RESET}")
-    diff = stage1_diff(files)
+    lex_bad = stage1_lex(files)
 
-    failed = bad + diff
+    comp_bad = stage2_diff(files)
+
+    failed = bad + lex_bad + comp_bad
     if failed:
         print(f"\n{RED}FAILED{RESET}: {', '.join(sorted(set(failed)))}")
         return 1

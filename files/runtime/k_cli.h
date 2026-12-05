@@ -108,6 +108,24 @@ static inline KVal *k_cliopt(KVal *flag, KVal *def) {
     return def ? def : kv_void();
 }
 
+/* ── exit(code) → terminate immediately ──────────────────────────────────── */
+static inline KVal *k_exit(KVal *v) {
+    fflush(stdout);
+    exit(v ? (int)_knum(v) : 0);
+}
+
+/* ── istty() → is stdout a terminal? ─────────────────────────────────────── */
+/* Mirrors Python's sys.stdout.isatty(), which the reference CLI uses to decide
+   whether ANSI colour belongs in its output. */
+#ifdef _WIN32
+#include <io.h>
+#define _K_ISATTY() (_isatty(_fileno(stdout)) != 0)
+#else
+#include <unistd.h>
+#define _K_ISATTY() (isatty(fileno(stdout)) != 0)
+#endif
+static inline KVal *k_istty(void) { return kv_bool(_K_ISATTY()); }
+
 /* ══════════════════════════════════════════════════════════════════════════
  *  Testing Framework  (test prefix)
  * ══════════════════════════════════════════════════════════════════════════ */
