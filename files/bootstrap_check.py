@@ -14,7 +14,13 @@ Stage 1 (lexer, runs once files/klc/klex.kl exists):
     `python files/katlans.py tokens <file>` — byte for byte, exit code for
     exit code. Self-hosting is only real if both agree exactly.
 
-Stage 2 (compiler, runs once files/klc/klc exists):
+Stage 2a (parser, runs once files/klc/kparse.kl exists):
+    Builds the Katlans-written parser with the reference compiler, runs it
+    on every .kl file plus edge cases and generated parse-error cases, and
+    diffs its stdout against `python files/katlans.py astdump <file>` —
+    byte for byte, exit code for exit code, including error output.
+
+Stage 3 (compiler, runs once files/klc/klc exists):
     Emits C for every .kl file twice — once with the Python reference
     compiler, once with the Katlans-written compiler — and diffs the C.
 
@@ -78,6 +84,15 @@ EDGE_CASES = {
 }
 
 
+# Sources that must fail to parse (or fail to lex) with byte-identical
+# error output and exit code in both the reference and kparse.
+PARSE_ERROR_CASES = {
+    "err_nodcolon.kl": 'display "x"\n',
+    "err_badname.kl": "int 5 = 6 ::\n",
+    "err_nocond.kl": "denta |> <|::\n",
+}
+
+
 def all_kl_files():
     files = sorted(glob.glob(os.path.join(ROOT, "*.kl")))
     files += sorted(glob.glob(os.path.join(REF_DIR, "*.kl")))
@@ -115,26 +130,31 @@ def stage0_emit_all(verbose=True):
     return bad, files
 
 
-def build_klex():
-    """Compile files/klc/klex.kl with the reference compiler.
+def build_tool(name):
+    """Compile files/klc/<name>.kl with the reference compiler.
 
     Returns the path to the binary, or None if it could not be built.
     """
-    src = os.path.join(REF_DIR, "klex.kl")
+    src = os.path.join(REF_DIR, name + ".kl")
     if not os.path.exists(src):
         return None
     if os.path.exists(BUILD_DIR):
         shutil.rmtree(BUILD_DIR)
     os.makedirs(BUILD_DIR)
-    out = os.path.join(BUILD_DIR, "klex.exe" if os.name == "nt" else "klex")
+    out = os.path.join(BUILD_DIR, name + (".exe" if os.name == "nt" else ""))
     r = subprocess.run([sys.executable, KL, "build", src, "-o", out],
                        capture_output=True, text=True, timeout=300, cwd=PROJECT)
     if r.returncode != 0 or not os.path.exists(out):
-        print(f"  {RED}FAIL{RESET} could not build klex.kl")
+        print(f"  {RED}FAIL{RESET} could not build {name}.kl")
         for line in (r.stderr or r.stdout).strip().splitlines()[-12:]:
             print(f"        | {line}")
         return None
     return out
+
+
+def build_klex():
+    """Compile files/klc/klex.kl with the reference compiler."""
+    return build_tool("klex")
 
 
 def run_ref_tokens(path):
@@ -211,6 +231,64 @@ def stage1_lex(files):
     return mismatched
 
 
+def run_ref_ast(path):
+    """stdout bytes + exit code of `katlans.py astdump <path>`."""
+    r = subprocess.run([sys.executable, KL, "astdump", path],
+                       capture_output=True, timeout=90, cwd=PROJECT, env=REF_ENV)
+    return r.stdout, r.returncode
+
+
+def run_kparse(kparse, path):
+    """stdout bytes + exit code of the compiled parser."""
+    r = subprocess.run([kparse, path], capture_output=True, timeout=90,
+                       cwd=PROJECT)
+    return r.stdout, r.returncode
+
+
+def stage2a_parse(files):
+    """The Katlans-written parser must reproduce the reference AST dump."""
+    print(f"\n{CYAN}== Stage 2a: Katlans-written parser vs reference =={RESET}")
+    kparse = build_tool("kparse")
+    if not kparse:
+        print(f"  {CYAN}SKIPPED{RESET} - {os.path.relpath(os.path.join(REF_DIR, 'kparse.kl'), PROJECT)} "
+              f"does not exist yet.")
+        return []
+
+    # build_tool() re-created BUILD_DIR, so regenerate every case here.
+    case_dir = os.path.join(BUILD_DIR, "cases")
+    os.makedirs(case_dir, exist_ok=True)
+    cases = list(files)
+    for name, src in {**EDGE_CASES, **PARSE_ERROR_CASES}.items():
+        p = os.path.join(case_dir, name)
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(src)
+        cases.append(p)
+    # A path that does not exist: the reference reports it and so must kparse.
+    cases.append(os.path.join(case_dir, "definitely-not-here.kl"))
+
+    mismatched = []
+    for f in cases:
+        name = os.path.relpath(f, ROOT)
+        try:
+            ref_out, ref_rc = run_ref_ast(f)
+            kparse_out, kparse_rc = run_kparse(kparse, f)
+        except subprocess.TimeoutExpired:
+            print(f"  {RED}FAIL{RESET} {name}: timed out")
+            mismatched.append(name)
+            continue
+
+        if ref_out == kparse_out and ref_rc == kparse_rc:
+            print(f"  {GREEN}OK{RESET}   {name}  identical AST dump "
+                  f"(exit {ref_rc})")
+        else:
+            print(f"  {RED}DIFF{RESET} {name}  "
+                  f"(ref exit {ref_rc}, kparse exit {kparse_rc})")
+            for d in _first_diffs(ref_out, kparse_out):
+                print(f"        | {d}")
+            mismatched.append(name)
+    return mismatched
+
+
 def find_klc():
     """Locate a runnable Katlans-written compiler, if the user has built one."""
     for cand in ("klc.exe", "klc"):
@@ -223,11 +301,11 @@ def find_klc():
     return None
 
 
-def stage2_diff(files):
+def stage3_diff(files):
     """Reference compiler and self-hosted compiler must agree on every file."""
     klc = find_klc()
     if not klc:
-        print(f"\n{CYAN}== Stage 2: self-hosted compiler =={RESET}")
+        print(f"\n{CYAN}== Stage 3: self-hosted compiler =={RESET}")
         print(f"  {CYAN}SKIPPED{RESET} - the Katlans-written compiler "
               f"does not exist yet ({os.path.relpath(REF_DIR, PROJECT)}).")
         print("          Implement it in Katlans, then this job starts "
@@ -280,6 +358,8 @@ def main():
             print(f"  {os.path.relpath(f, ROOT)}")
         for name in sorted(EDGE_CASES):
             print(f"  .bootstrap/cases/{name}  (generated edge case)")
+        for name in sorted(PARSE_ERROR_CASES):
+            print(f"  .bootstrap/cases/{name}  (generated parse-error case)")
         return 0
 
     print(f"\n{CYAN}== Stage 0: full pipeline on every .kl file =={RESET}")
@@ -288,9 +368,11 @@ def main():
 
     lex_bad = stage1_lex(files)
 
-    comp_bad = stage2_diff(files)
+    parse_bad = stage2a_parse(files)
 
-    failed = bad + lex_bad + comp_bad
+    comp_bad = stage3_diff(files)
+
+    failed = bad + lex_bad + parse_bad + comp_bad
     if failed:
         print(f"\n{RED}FAILED{RESET}: {', '.join(sorted(set(failed)))}")
         return 1

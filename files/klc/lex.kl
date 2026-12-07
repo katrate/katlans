@@ -1,0 +1,453 @@
+~ ---------------------------------------------------------------------------
+~  lex.kl -- the Katlans lexer's functions, written in Katlans.
+~
+~  Shared by the stage-1 driver (klex.kl) and the stage-2 parser
+~  (kparse.kl), which re-lexes template-string expressions.  Contains no
+~  driver code: `klex <st, kw>` tokenises st's "src" into st's "toks" list
+~  of {type, value, line, col} dicts, and kerr/kerrat reproduce
+~  KatlansError._format exactly.
+~
+~  Reference: files/src/lexer.py
+~ ---------------------------------------------------------------------------
+
+~ ---------------------------------------------------------------------------
+~  Keyword table (mirrors KEYWORDS in files/src/lexer.py, 34 entries).
+~  It is a top-level dict: functions are emitted before main() and therefore
+~  cannot see top-level globals, so klex receives it as an argument.
+~ ---------------------------------------------------------------------------
+
+ad kwmap = { "int", "KW_INT" }; { "flt", "KW_FLT" }; { "lt", "KW_LT" }; { "zl", "KW_ZL" }; { "ad", "KW_AD" }; { "true", "BOOL_LIT" }; { "false", "BOOL_LIT" }; { "void", "VOID" }; { "if", "IF" }; { "elif", "ELIF" }; { "else", "ELSE" }; { "deta", "DETA" }; { "belongs", "BELONGS" }; { "range", "RANGE" }; { "in", "IN" }; { "denta", "DENTA" }; { "halt", "HALT" }; { "continue", "CONTINUE" }; { "fxn", "FXN" }; { "dec", "DEC" }; { "return", "RETURN" }; { "async", "ASYNC" }; { "cls", "CLS" }; { "self", "SELF" }; { "from", "FROM" }; { "borrow", "BORROW" }; { "try", "TRY" }; { "catch", "CATCH" }; { "test", "TEST" }; { "testrun", "TESTRUN" }; { "testcheck", "TESTCHECK" }; { "display", "DISPLAY" }; { "ask", "ASK" }; { "use", "USE" } ::
+
+~ ---------------------------------------------------------------------------
+~  State helpers.  `st` = {src, pos, line, col, fname, toks} and is mutated
+~  in place, which is how every helper talks back to the caller.
+~ ---------------------------------------------------------------------------
+
+~ Advance one character, tracking line and column exactly like Lexer._advance.
+fxn dec <kadv> <st> |>
+    p = Aget(st, "pos") ::
+    c = Aget(st, "src")[p] ::
+    Aset(st, "pos", p + 1) ::
+    if c == "\n" |>
+        Aset(st, "line", Aget(st, "line") + 1) ::
+        Aset(st, "col", 1) ::
+    <|::
+    else |>
+        Aset(st, "col", Aget(st, "col") + 1) ::
+    <|::
+<|::
+
+~ Peek at src[pos + off]; "" past the end (Lexer._peek).
+fxn dec <kpeek> <st, off> |>
+    src = Aget(st, "src") ::
+    p = Aget(st, "pos") + off ::
+    if p => Slen(src) |>
+        return "" ::
+    <|::
+    return src[p] ::
+<|::
+
+~ Escape-sequence table from Lexer._read_string.
+fxn dec <kescape> <esc> |>
+    if esc == "n" |>
+        return "\n" ::
+    <|::
+    elif esc == "t" |>
+        return "\t" ::
+    <|::
+    elif esc == "r" |>
+        return "\r" ::
+    <|::
+    elif esc == "\"" |>
+        return "\"" ::
+    <|::
+    elif esc == "\\" |>
+        return "\\" ::
+    <|::
+    return esc ::
+<|::
+
+~ Lexer._skip: whitespace, ~~multi-line~~ and ~single-line~ comments.
+fxn dec <kskip> <st> |>
+    src = Aget(st, "src") ::
+    denta Aget(st, "pos") < Slen(src) |>
+        c = src[Aget(st, "pos")] ::
+        nx = fxn kpeek <st, 1> ::
+        if c == " " &+ c == "\t" &+ c == "\r" &+ c == "\n" |>
+            fxn kadv <st> ::
+        <|::
+        elif c == "~" && nx == "~" |>
+            fxn kadv <st> ::
+            fxn kadv <st> ::
+            denta Aget(st, "pos") < Slen(src) |>
+                c2 = src[Aget(st, "pos")] ::
+                n2 = fxn kpeek <st, 1> ::
+                if c2 == "~" && n2 == "~" |>
+                    fxn kadv <st> ::
+                    fxn kadv <st> ::
+                    halt ::
+                <|::
+                fxn kadv <st> ::
+            <|::
+        <|::
+        elif c == "~" |>
+            denta Aget(st, "pos") < Slen(src) |>
+                if src[Aget(st, "pos")] == "\n" |>
+                    halt ::
+                <|::
+                fxn kadv <st> ::
+            <|::
+        <|::
+        else |>
+            halt ::
+        <|::
+    <|::
+<|::
+
+~ Lexer._read_string: consume the quotes, return the unescaped value.
+fxn dec <kreadstr> <st> |>
+    src = Aget(st, "src") ::
+    buf = "" ::
+    esc = "" ::
+    fxn kadv <st> ::
+    denta Aget(st, "pos") < Slen(src) |>
+        c = src[Aget(st, "pos")] ::
+        if c == "\"" |>
+            fxn kadv <st> ::
+            return buf ::
+        <|::
+        elif c == "\\" |>
+            fxn kadv <st> ::
+            esc = fxn kpeek <st, 0> ::
+            if esc == "" |>
+                fxn kerr <st, "Unterminated string literal"> ::
+            <|::
+            fxn kadv <st> ::
+            buf = buf ++ fxn kescape <esc> ::
+        <|::
+        else |>
+            buf = buf ++ c ::
+            fxn kadv <st> ::
+        <|::
+    <|::
+    fxn kerr <st, "Unterminated string literal"> ::
+<|::
+
+~ Lexer._read_number: digits plus at most one dot; returns the raw text.
+fxn dec <kreadnum> <st> |>
+    src = Aget(st, "src") ::
+    buf = "" ::
+    isf = 0 ::
+    denta Aget(st, "pos") < Slen(src) |>
+        c = src[Aget(st, "pos")] ::
+        if Sisdigit(c) |>
+            buf = buf ++ c ::
+            fxn kadv <st> ::
+        <|::
+        elif c == "." |>
+            if isf |>
+                halt ::
+            <|::
+            isf = 1 ::
+            buf = buf ++ c ::
+            fxn kadv <st> ::
+        <|::
+        else |>
+            halt ::
+        <|::
+    <|::
+    return buf ::
+<|::
+
+~ Lexer._read_ident: [A-Za-z0-9_]+
+fxn dec <kreadident> <st> |>
+    src = Aget(st, "src") ::
+    buf = "" ::
+    denta Aget(st, "pos") < Slen(src) |>
+        c = src[Aget(st, "pos")] ::
+        if Sisalnum(c) &+ c == "_" |>
+            buf = buf ++ c ::
+            fxn kadv <st> ::
+        <|::
+        else |>
+            halt ::
+        <|::
+    <|::
+    return buf ::
+<|::
+
+~ Two lowercase hex digits (used for \xHH escapes).
+fxn dec <khex2> <n> |>
+    d = "0123456789abcdef" ::
+    return d[n // 16] ++ d[n /// 16] ::
+<|::
+
+~ Python repr() for str: single quotes by default, double quotes when the
+~ value holds a ' but no ", escaping the active quote when it holds both.
+fxn dec <krepr> <s> |>
+    quote = "'" ::
+    if Sfind(s, "'") => 0 && Sfind(s, "\"") < 0 |>
+        quote = "\"" ::
+    <|::
+    out = "" ::
+    i = 0 ::
+    n = Slen(s) ::
+    c = "" ::
+    denta i < n |>
+        c = s[i] ::
+        if c == quote |>
+            out = out ++ "\\" ++ c ::
+        <|::
+        elif c == "\\" |>
+            out = out ++ "\\\\" ::
+        <|::
+        elif c == "\n" |>
+            out = out ++ "\\n" ::
+        <|::
+        elif c == "\t" |>
+            out = out ++ "\\t" ::
+        <|::
+        elif c == "\r" |>
+            out = out ++ "\\r" ::
+        <|::
+        elif ord(c) < 32 |>
+            out = out ++ "\\x" ++ fxn khex2 <ord(c)> ::
+        <|::
+        elif ord(c) == 127 |>
+            out = out ++ "\\x" ++ fxn khex2 <ord(c)> ::
+        <|::
+        else |>
+            out = out ++ c ::
+        <|::
+        i = i + 1 ::
+    <|::
+    return quote ++ out ++ quote ::
+<|::
+
+~ Python repr() for float, good for every value the corpus produces: %g is
+~ already shortest-round-trip here, it just needs a trailing ".0" when the
+~ fractional part was dropped (1 -> 1.0, like repr(1.0)).
+fxn dec <kfmtf> <f> |>
+    r = S(f) ::
+    if Sfind(r, ".") < 0 && Sfind(r, "e") < 0 && Sfind(r, "E") < 0 |>
+        r = r ++ ".0" ::
+    <|::
+    return r ::
+<|::
+
+~ Python repr() of a token's value, by token type: int -> str(int),
+~ float -> repr(float), EOF -> None, everything else -> repr(str).
+~ This is what turns a token dict back into the text `tokens` prints.
+fxn dec <kvalrepr> <t> |>
+    tt = Aget(t, "type") ::
+    v = Aget(t, "value") ::
+    if tt == "INT_LIT" |>
+        return S(v) ::
+    <|::
+    elif tt == "FLT_LIT" |>
+        return fxn kfmtf <v> ::
+    <|::
+    elif tt == "EOF" |>
+        return "None" ::
+    <|::
+    return fxn krepr <v> ::
+<|::
+
+~ Reproduce KatlansError._format + print(), then stop with exit status 1.
+fxn dec <kerrat> <fname, line, col, msg> |>
+    e = chr(27) ::
+    body = "\n" ++ e ++ "[31m[Katlans Error]" ++ e ++ "[0m " ++ fname ++ " at line " ++ S(line) ++ ", col " ++ S(col) ++ ":\n  " ++ msg ++ "\n" ::
+    display body ::
+    exit(1) ::
+<|::
+
+~ Same, but take the position from the lexer state.
+fxn dec <kerr> <st, msg> |>
+    fxn kerrat <Aget(st, "fname"), Aget(st, "line"), Aget(st, "col"), msg> ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  The tokenise loop (Lexer.tokenise), in the reference's exact operator
+~  order.  Each token lands in st's "toks" list as {type, value, line, col};
+~  nothing is printed, so an error mid-way emits exactly what the Python
+~  reference emits: no tokens at all.
+~ ---------------------------------------------------------------------------
+
+fxn dec <klex> <st, kw> |>
+    src = Aget(st, "src") ::
+    lt toks = 0 ::
+    Lclear(toks) ::
+    Aset(st, "toks", toks) ::
+    line = 1 ::
+    col = 1 ::
+    ch = "" ::
+    nx = "" ::
+    nx2 = "" ::
+    raw = "" ::
+    val = "" ::
+    word = "" ::
+    ttype = "" ::
+    fxn kskip <st> ::
+    denta Aget(st, "pos") < Slen(src) |>
+        line = Aget(st, "line") ::
+        col  = Aget(st, "col") ::
+        ch   = src[Aget(st, "pos")] ::
+        nx   = fxn kpeek <st, 1> ::
+        nx2  = fxn kpeek <st, 2> ::
+
+        if ch == "\"" |>
+            val = fxn kreadstr <st> ::
+            ttype = "STR_LIT" ::
+        <|::
+
+        elif Sisdigit(ch) |>
+            raw = fxn kreadnum <st> ::
+            if Sfind(raw, ".") => 0 |>
+                ttype = "FLT_LIT" ::
+                val = F(raw) ::
+            <|::
+            else |>
+                ttype = "INT_LIT" ::
+                val = I(raw) ::
+            <|::
+        <|::
+
+        elif Sisalpha(ch) &+ ch == "_" |>
+            word = fxn kreadident <st> ::
+            val = word ::
+            if Ahas(kw, word) |>
+                ttype = Aget(kw, word) ::
+            <|::
+            else |>
+                ttype = "IDENT" ::
+            <|::
+        <|::
+
+        elif ch == ":" && nx == ":" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "DCOLON" :: val = "::" ::
+        <|::
+        elif ch == "|" && nx == ">" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "BLOCK_OPEN" :: val = "|>" ::
+        <|::
+        elif ch == "<" && nx == "|" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "BLOCK_CLOSE" :: val = "<|" ::
+        <|::
+        elif ch == "+" && nx == "+" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "DPLUS" :: val = "++" ::
+        <|::
+        elif ch == "&" && nx == "&" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "AND" :: val = "&&" ::
+        <|::
+        elif ch == "&" && nx == "+" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "OR" :: val = "&+" ::
+        <|::
+        elif ch == "!" && nx == "&" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "NOT" :: val = "!&" ::
+        <|::
+
+        elif ch == "/" && nx == "/" && nx2 == "/" |>
+            fxn kadv <st> :: fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "TSLASH" :: val = "///" ::
+        <|::
+        elif ch == "/" && nx == "/" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "DSLASH" :: val = "//" ::
+        <|::
+
+        elif ch == "=" && nx == "=" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "EQ" :: val = "==" ::
+        <|::
+        elif ch == "=" && nx == "\\" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "NEQ" :: val = "=\\" ::
+        <|::
+        elif ch == "=" && nx == ">" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "GTE" :: val = "=>" ::
+        <|::
+        elif ch == "=" && nx == "<" |>
+            fxn kadv <st> :: fxn kadv <st> ::
+            ttype = "LTE" :: val = "=<" ::
+        <|::
+        elif ch == "=" |>
+            fxn kadv <st> ::
+            ttype = "ASSIGN" :: val = "=" ::
+        <|::
+
+        elif ch == "+" |>
+            fxn kadv <st> :: ttype = "PLUS" :: val = "+" ::
+        <|::
+        elif ch == "-" |>
+            fxn kadv <st> :: ttype = "MINUS" :: val = "-" ::
+        <|::
+        elif ch == "*" |>
+            fxn kadv <st> :: ttype = "STAR" :: val = "*" ::
+        <|::
+        elif ch == "/" |>
+            fxn kadv <st> :: ttype = "SLASH" :: val = "/" ::
+        <|::
+        elif ch == "^" |>
+            fxn kadv <st> :: ttype = "CARET" :: val = "^" ::
+        <|::
+        elif ch == "%" |>
+            fxn kadv <st> :: ttype = "PERCENT" :: val = "%" ::
+        <|::
+        elif ch == "<" |>
+            fxn kadv <st> :: ttype = "LT_OP" :: val = "<" ::
+        <|::
+        elif ch == ">" |>
+            fxn kadv <st> :: ttype = "GT_OP" :: val = ">" ::
+        <|::
+        elif ch == "(" |>
+            fxn kadv <st> :: ttype = "LPAREN" :: val = "(" ::
+        <|::
+        elif ch == ")" |>
+            fxn kadv <st> :: ttype = "RPAREN" :: val = ")" ::
+        <|::
+        elif ch == "[" |>
+            fxn kadv <st> :: ttype = "LBRACKET" :: val = "[" ::
+        <|::
+        elif ch == "]" |>
+            fxn kadv <st> :: ttype = "RBRACKET" :: val = "]" ::
+        <|::
+        elif ch == "{" |>
+            fxn kadv <st> :: ttype = "LBRACE" :: val = "{" ::
+        <|::
+        elif ch == "}" |>
+            fxn kadv <st> :: ttype = "RBRACE" :: val = "}" ::
+        <|::
+        elif ch == "," |>
+            fxn kadv <st> :: ttype = "COMMA" :: val = "," ::
+        <|::
+        elif ch == ";" |>
+            fxn kadv <st> :: ttype = "SEMICOLON" :: val = ";" ::
+        <|::
+        elif ch == "." |>
+            fxn kadv <st> :: ttype = "DOT" :: val = "." ::
+        <|::
+        elif ch == "|" |>
+            fxn kadv <st> :: ttype = "PIPE" :: val = "|" ::
+        <|::
+        else |>
+            msg = "Unexpected character: " ++ fxn krepr <ch> ::
+            fxn kerr <st, msg> ::
+        <|::
+
+        ad t = { "type", ttype }; { "value", val }; { "line", line }; { "col", col } ::
+        Ladd(toks, t) ::
+        fxn kskip <st> ::
+    <|::
+
+    line = Aget(st, "line") ::
+    col  = Aget(st, "col") ::
+    ad t = { "type", "EOF" }; { "value", "None" }; { "line", line }; { "col", col } ::
+    Ladd(toks, t) ::
+<|::

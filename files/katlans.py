@@ -339,6 +339,67 @@ def cmd_ast(args):
         print(e); sys.exit(1)
 
 
+def cmd_astdump(args):
+    """Canonical AST dump — machine-comparable, used by bootstrap_check.
+
+    Indented, line-based, one node per header line (`Kind line:col`), fields
+    in dataclass order with line/col omitted: scalars inline as `name: repr`,
+    nodes as a `name:` header with the child indented underneath, lists as
+    `name: [` ... `]` (`name: []` when empty), None as `name: None`.
+    files/klc/kparse.kl must reproduce this byte for byte.
+    """
+    import dataclasses
+    source   = _read(args.file)
+    filename = os.path.basename(args.file)
+    try:
+        lexer  = Lexer(source, filename)
+        tokens = lexer.tokenise()
+        parser = Parser(tokens, filename, source=source)
+        ast    = parser.parse()
+    except KatlansError as e:
+        print(e); sys.exit(1)
+
+    out = []
+
+    def dump_v(v, ind):
+        pad = "  " * ind
+        if dataclasses.is_dataclass(v):
+            out.append(f"{pad}{type(v).__name__} {v.line}:{v.col}")
+            for f in dataclasses.fields(v):
+                if f.name in ("line", "col"):
+                    continue
+                dump_f(f.name, getattr(v, f.name), ind + 1)
+        elif isinstance(v, (list, tuple)):
+            if not v:
+                out.append(f"{pad}[]")
+            else:
+                out.append(f"{pad}[")
+                for item in v:
+                    dump_v(item, ind + 1)
+                out.append(f"{pad}]")
+        else:
+            out.append(f"{pad}{v!r}")
+
+    def dump_f(name, v, ind):
+        pad = "  " * ind
+        if isinstance(v, (list, tuple)):
+            if not v:
+                out.append(f"{pad}{name}: []")
+            else:
+                out.append(f"{pad}{name}: [")
+                for item in v:
+                    dump_v(item, ind + 1)
+                out.append(f"{pad}]")
+        elif dataclasses.is_dataclass(v):
+            out.append(f"{pad}{name}:")
+            dump_v(v, ind + 1)
+        else:
+            out.append(f"{pad}{name}: {v!r}")
+
+    dump_v(ast, 0)
+    print("\n".join(out))
+
+
 def cmd_test(args):
     """Run the test suite."""
     runner = os.path.join(ROOT, "test_runner.py")
@@ -388,7 +449,7 @@ def _test_forward(args) -> list:
 
 
 # ── Version & update URLs ────────────────────────────────────────────────
-KATLANS_VERSION = "1.9"
+KATLANS_VERSION = "1.10"
 
 # GitHub repo for updates (override with env var KATLANS_REPO)
 GITHUB_REPO = os.environ.get("KATLANS_REPO", "katrate/katlans")
@@ -625,6 +686,9 @@ Examples:
     a = sub.add_parser("ast",    help="Print AST (debug)")
     a.add_argument("file")
 
+    ad = sub.add_parser("astdump", help="Print canonical AST dump (bootstrap)")
+    ad.add_argument("file")
+
     args = p.parse_args()
 
     commands = {
@@ -634,6 +698,7 @@ Examples:
         "test":   cmd_test,
         "tokens": cmd_tokens,
         "ast":    cmd_ast,
+        "astdump": cmd_astdump,
         "setup":  cmd_setup,
         "update": cmd_update,
     }

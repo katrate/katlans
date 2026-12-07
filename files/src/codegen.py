@@ -467,6 +467,14 @@ class CodeGen:
         self._emit_raw(f'#include "{self.runtime}"')
         self._emit_raw("")
 
+        # Pre-process UseStmt nodes: resolve includes and store body for later.
+        # Must run BEFORE collecting forward declarations so functions from
+        # included files get declared too — otherwise a function defined in
+        # the main file cannot call one that `use` brings in.
+        for node in program.body:
+            if isinstance(node, UseStmt):
+                self._gen_use_prepare(node)
+
         # Collect forward declarations for user functions (direct + from includes)
         self._collect_funcs(program.body)
 
@@ -475,11 +483,6 @@ class CodeGen:
             self._emit_raw(fd)
         if self._forward_decls:
             self._emit_raw("")
-
-        # Pre-process UseStmt nodes: resolve includes and store body for later
-        for node in program.body:
-            if isinstance(node, UseStmt):
-                self._gen_use_prepare(node)
 
         # Class names must be known before any body references them
         self._collect_names(program.body)
@@ -532,6 +535,10 @@ class CodeGen:
                 self._func_names.add(node.name)
                 params = ", ".join(["KVal*"] * len(node.params))
                 self._forward_decls.append(f"KVal* kf_{node.name}({params});")
+            elif isinstance(node, UseStmt):
+                # Included files' functions are defined after the main file's,
+                # so anything the main file calls needs a declaration here.
+                self._collect_funcs(node.body)
 
     def _collect_names(self, body: list):
         """Collect top-level class names so identifiers resolve during codegen."""

@@ -1,0 +1,1420 @@
+~ ---------------------------------------------------------------------------
+~  kparse.kl -- the Katlans parser, written in Katlans.
+~
+~  Stage 2 of the self-hosting bootstrap.  It reads a path from the command
+~  line and prints exactly what `python files/katlans.py astdump <file>`
+~  prints -- byte for byte, exit code for exit code, so
+~  files/bootstrap_check.py can diff the two.
+~
+~  The lexer is shared with klex.kl via `use "lex.kl"`.  Nodes are dicts
+~  {kind, line, col, ...fields}; the dump walks a field schema (kind ->
+~  "name:CODE,..." with S/I/F/B scalar, N node-or-None, L list) so field
+~  order never depends on dict iteration.
+~
+~  Reference: files/src/parser.py, files/src/ast_nodes.py
+~ ---------------------------------------------------------------------------
+
+use "lex.kl" ::
+
+~ ---------------------------------------------------------------------------
+~  Token helpers.  Python's _cur/_peek/_advance, over the toks list; the
+~  EOF fallback (line 0, col 0) matches Token(EOF, None, 0, 0).
+~  NOTE: parser-side consume/peek are ktake/knxt -- lex.kl already owns
+~  kadv/kpeek (character stepping inside the source string).
+~ ---------------------------------------------------------------------------
+
+fxn dec <kcur> <st> |>
+    toks = Aget(st, "toks") ::
+    pos = Aget(st, "pos") ::
+    if pos => Llen(toks) |>
+        ad e = { "type", "EOF" }; { "value", "None" }; { "line", 0 }; { "col", 0 } ::
+        return e ::
+    <|::
+    return Lget(toks, pos) ::
+<|::
+
+fxn dec <knxt> <st, off> |>
+    toks = Aget(st, "toks") ::
+    pos = Aget(st, "pos") + off ::
+    if pos => Llen(toks) |>
+        ad e = { "type", "EOF" }; { "value", "None" }; { "line", 0 }; { "col", 0 } ::
+        return e ::
+    <|::
+    return Lget(toks, pos) ::
+<|::
+
+fxn dec <ktake> <st> |>
+    tok = fxn kcur <st> ::
+    if !&Aget(tok, "type") == "EOF" |>
+        Aset(st, "pos", Aget(st, "pos") + 1) ::
+    <|::
+    return tok ::
+<|::
+
+fxn dec <kcheck> <st, t> |>
+    tok = fxn kcur <st> ::
+    return Aget(tok, "type") == t ::
+<|::
+
+~ Parser._error: report at the current token.
+fxn dec <kerror> <st, msg> |>
+    tok = fxn kcur <st> ::
+    fxn kerrat <Aget(st, "fname"), Aget(tok, "line"), Aget(tok, "col"), msg> ::
+<|::
+
+~ Parser._expect: consume `t`, or reproduce ParseError's message exactly.
+fxn dec <kexpect> <st, t, msg> |>
+    tok = fxn kcur <st> ::
+    if !&Aget(tok, "type") == t |>
+        desc = msg ::
+        if desc == "" |>
+            desc = "expected " ++ t ++ ", got " ++ Aget(tok, "type") ++ " (" ++ fxn kvalrepr <tok> ++ ")" ::
+        <|::
+        fxn kerrat <Aget(st, "fname"), Aget(tok, "line"), Aget(tok, "col"), desc> ::
+    <|::
+    return fxn ktake <st> ::
+<|::
+
+fxn dec <kexpectdcolon> <st> |>
+    fxn kexpect <st, "DCOLON", "expected '::' to end statement"> ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Node builders.
+~ ---------------------------------------------------------------------------
+
+fxn dec <knode> <kind, line, col> |>
+    ad n = { "kind", kind }; { "line", line }; { "col", col } ::
+    return n ::
+<|::
+
+fxn dec <knodefromtok> <kind, tok> |>
+    ad n = { "kind", kind }; { "line", Aget(tok, "line") }; { "col", Aget(tok, "col") } ::
+    return n ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Small string helpers (Python str.find-from / slicing / strip).
+~ ---------------------------------------------------------------------------
+
+fxn dec <kfindfrom> <s, ch, start> |>
+    i = start ::
+    n = Slen(s) ::
+    denta i < n |>
+        if s[i] == ch |>
+            return i ::
+        <|::
+        i = i + 1 ::
+    <|::
+    return -1 ::
+<|::
+
+~ s[a:b], clamped, like Python.
+fxn dec <ksl> <s, a, b> |>
+    n = Slen(s) ::
+    if b < n |>
+        n = b ::
+    <|::
+    out = "" ::
+    i = a ::
+    denta i < n |>
+        out = out ++ s[i] ::
+        i = i + 1 ::
+    <|::
+    return out ::
+<|::
+
+~ Python str.isspace() for the characters that can appear in .kl sources.
+fxn dec <kisws> <c> |>
+    return c == " " &+ c == "\t" &+ c == "\n" &+ c == "\r" &+ c == chr(11) &+ c == chr(12) &+ c == chr(28) &+ c == chr(29) &+ c == chr(30) &+ c == chr(31) &+ c == chr(133) &+ c == chr(160) ::
+<|::
+
+fxn dec <kstrip> <s> |>
+    a = 0 ::
+    n = Slen(s) ::
+    denta a < n |>
+        if fxn kisws <s[a]> |>
+            a = a + 1 ::
+        <|::
+        else |>
+            halt ::
+        <|::
+    <|::
+    b = Slen(s) ::
+    denta b > a |>
+        if fxn kisws <s[b - 1]> |>
+            b = b - 1 ::
+        <|::
+        else |>
+            halt ::
+        <|::
+    <|::
+    return fxn ksl <s, a, b> ::
+<|::
+
+~ Parser._char_offset: map a 1-based (line, col) to an offset into st's
+~ "source".  line_starts holds the offset of each line start (built in the
+~ driver), so this is just an indexed lookup plus the column adjustment.
+fxn dec <kcharoff> <st, line, col> |>
+    src = Aget(st, "source") ::
+    if type(src) == "void" |>
+        return -1 ::
+    <|::
+    ls = Aget(st, "line_starts") ::
+    li = line - 1 ::
+    if li < 0 |>
+        return -1 ::
+    <|::
+    if li => Llen(ls) |>
+        return -1 ::
+    <|::
+    c = col - 1 ::
+    if c < 0 |>
+        c = 0 ::
+    <|::
+    return Lget(ls, li) + c ::
+<|::
+
+~ Parser._slice_source: raw source text from start_tok up to (but not
+~ including) end_tok — end_tok is the exclusive boundary, which is what
+~ keeps quoted strings intact.  Returns "" when either offset is unusable.
+fxn dec <kslice2> <st, ta, tb> |>
+    src = Aget(st, "source") ::
+    if type(src) == "void" |>
+        return "" ::
+    <|::
+    a = fxn kcharoff <st, Aget(ta, "line"), Aget(ta, "col")> ::
+    b = fxn kcharoff <st, Aget(tb, "line"), Aget(tb, "col")> ::
+    if a < 0 &+ b < 0 &+ b < a |>
+        return "" ::
+    <|::
+    return fxn ksl <src, a, b> ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Angle lists: <a, b, ...> with <> nesting tracked in st.
+~ ---------------------------------------------------------------------------
+
+fxn dec <kangleidents> <st> |>
+    fxn kexpect <st, "LT_OP", ""> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+    lt names = 0 ::
+    Lclear(names) ::
+    if !&fxn kcheck <st, "GT_OP"> |>
+        t = fxn kexpect <st, "IDENT", ""> ::
+        Ladd(names, Aget(t, "value")) ::
+        denta fxn kcheck <st, "COMMA"> |>
+            fxn ktake <st> ::
+            t = fxn kexpect <st, "IDENT", ""> ::
+            Ladd(names, Aget(t, "value")) ::
+        <|::
+    <|::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+    fxn kexpect <st, "GT_OP", ""> ::
+    return names ::
+<|::
+
+fxn dec <kangleexprs> <st> |>
+    fxn kexpect <st, "LT_OP", ""> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+    lt args = 0 ::
+    Lclear(args) ::
+    if !&fxn kcheck <st, "GT_OP"> |>
+        Ladd(args, fxn kexpr <st>) ::
+        denta fxn kcheck <st, "COMMA"> |>
+            fxn ktake <st> ::
+            Ladd(args, fxn kexpr <st>) ::
+        <|::
+    <|::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+    fxn kexpect <st, "GT_OP", ""> ::
+    return args ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Literals.
+~ ---------------------------------------------------------------------------
+
+fxn dec <klistlit> <st> |>
+    tok = fxn kcur <st> ::
+    lt elements = 0 ::
+    Lclear(elements) ::
+    Ladd(elements, fxn kexpr <st>) ::
+    denta fxn kcheck <st, "COMMA"> |>
+        fxn ktake <st> ::
+        Ladd(elements, fxn kexpr <st>) ::
+    <|::
+    n = fxn knodefromtok <"ListLiteral", tok> ::
+    Aset(n, "elements", elements) ::
+    return n ::
+<|::
+
+fxn dec <ktuplelit> <st> |>
+    tok = fxn kcur <st> ::
+    lt elements = 0 ::
+    Lclear(elements) ::
+    Ladd(elements, fxn kexpr <st>) ::
+    denta fxn kcheck <st, "COMMA"> |>
+        fxn ktake <st> ::
+        Ladd(elements, fxn kexpr <st>) ::
+    <|::
+    n = fxn knodefromtok <"TupleLiteral", tok> ::
+    Aset(n, "elements", elements) ::
+    return n ::
+<|::
+
+fxn dec <kdictlit> <st> |>
+    tok = fxn kcur <st> ::
+    lt pairs = 0 ::
+    Lclear(pairs) ::
+    Ladd(pairs, fxn kdictpair <st>) ::
+    denta fxn kcheck <st, "SEMICOLON"> |>
+        fxn ktake <st> ::
+        Ladd(pairs, fxn kdictpair <st>) ::
+    <|::
+    n = fxn knodefromtok <"DictLiteral", tok> ::
+    Aset(n, "pairs", pairs) ::
+    return n ::
+<|::
+
+~ {key, val} -- a bare IDENT before the comma is a string key.  Returns the
+~ pair as a two-element list, which dumps exactly like Python's tuple.
+fxn dec <kdictpair> <st> |>
+    fxn kexpect <st, "LBRACE", "expected '{'"> ::
+    lt pair = 0 ::
+    Lclear(pair) ::
+    pt = fxn kcur <st> ::
+    if Aget(pt, "type") == "IDENT" && Aget(fxn knxt <st, 1>, "type") == "COMMA" |>
+        key = fxn ktake <st> ::
+        kn = fxn knodefromtok <"StrLiteral", key> ::
+        Aset(kn, "value", Aget(key, "value")) ::
+        Ladd(pair, kn) ::
+    <|::
+    else |>
+        Ladd(pair, fxn kexpr <st>) ::
+    <|::
+    fxn kexpect <st, "COMMA", "expected ','"> ::
+    Ladd(pair, fxn kexpr <st>) ::
+    fxn kexpect <st, "RBRACE", "expected '}'"> ::
+    return pair ::
+<|::
+
+~ Template string: "Hi {name}!" -- lex and parse each {expr} in isolation,
+~ exactly like Parser._parse_template_string (sub-positions restart at 1:1).
+fxn dec <ktemplate> <st, value, line, col> |>
+    lt parts = 0 ::
+    Lclear(parts) ::
+    i = 0 ::
+    n = Slen(value) ::
+    denta i < n |>
+        bo = fxn kfindfrom <value, "{", i> ::
+        if bo < 0 |>
+            rest = fxn ksl <value, i, n> ::
+            sn = fxn knode <"StrLiteral", line, col> ::
+            Aset(sn, "value", rest) ::
+            Ladd(parts, sn) ::
+            halt ::
+        <|::
+        if bo > i |>
+            piece = fxn ksl <value, i, bo> ::
+            sn = fxn knode <"StrLiteral", line, col> ::
+            Aset(sn, "value", piece) ::
+            Ladd(parts, sn) ::
+        <|::
+        depth = 1 ::
+        j = bo + 1 ::
+        denta j < n && depth > 0 |>
+            if value[j] == "{" |>
+                depth = depth + 1 ::
+            <|::
+            elif value[j] == "}" |>
+                depth = depth - 1 ::
+            <|::
+            j = j + 1 ::
+        <|::
+        expr_str = fxn ksl <value, bo + 1, j - 1> ::
+        ad sub = { "src", expr_str }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", Aget(st, "fname") } ::
+        kwv = Aget(st, "kw") ::
+        fxn klex <sub, kwv> ::
+        subt = Aget(sub, "toks") ::
+        if Llen(subt) == 0 |>
+            sn = fxn knode <"StrLiteral", line, col> ::
+            Aset(sn, "value", "") ::
+            Ladd(parts, sn) ::
+        <|::
+        else |>
+            ad pst = { "toks", subt }; { "pos", 0 }; { "angle_depth", 0 }; { "fname", Aget(st, "fname") }; { "kw", kwv } ::
+            part = fxn kexpr <pst> ::
+            Ladd(parts, part) ::
+        <|::
+        i = j ::
+    <|::
+    n2 = fxn knode <"TemplateString", line, col> ::
+    Aset(n2, "parts", parts) ::
+    return n2 ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Statements.
+~ ---------------------------------------------------------------------------
+
+fxn dec <kblock> <st> |>
+    lt body = 0 ::
+    Lclear(body) ::
+    denta !&fxn kcheck <st, "EOF"> |>
+        if fxn kcheck <st, "BLOCK_CLOSE"> |>
+            fxn ktake <st> ::
+            fxn kexpectdcolon <st> ::
+            halt ::
+        <|::
+        elif fxn kcheck <st, "DCOLON"> |>
+            ~ stray :: -- Parser._parse_stmt swallows it
+            fxn ktake <st> ::
+        <|::
+        else |>
+            stmt = fxn kstmt <st> ::
+            Ladd(body, stmt) ::
+        <|::
+    <|::
+    return body ::
+<|::
+
+fxn dec <kstmt> <st> |>
+    tok = fxn kcur <st> ::
+    t = Aget(tok, "type") ::
+    pt = fxn knxt <st, 1> ::
+    ptype = Aget(pt, "type") ::
+
+    if t == "KW_INT" &+ t == "KW_FLT" &+ t == "KW_LT" &+ t == "KW_ZL" &+ t == "KW_AD" |>
+        return fxn ktypeddecl <st> ::
+    <|::
+    elif t == "DISPLAY" |>
+        return fxn kdisplay <st> ::
+    <|::
+    elif t == "IF" |>
+        return fxn kif <st> ::
+    <|::
+    elif t == "DETA" |>
+        return fxn kfor <st> ::
+    <|::
+    elif t == "DENTA" |>
+        return fxn kwhile <st> ::
+    <|::
+    elif t == "HALT" |>
+        fxn ktake <st> ::
+        fxn kexpectdcolon <st> ::
+        return fxn knodefromtok <"HaltStmt", tok> ::
+    <|::
+    elif t == "CONTINUE" |>
+        fxn ktake <st> ::
+        fxn kexpectdcolon <st> ::
+        return fxn knodefromtok <"ContinueStmt", tok> ::
+    <|::
+    elif t == "RETURN" |>
+        return fxn kreturn <st> ::
+    <|::
+    elif t == "FXN" && ptype == "DEC" |>
+        return fxn kfuncdecl <st> ::
+    <|::
+    elif t == "FXN" && ptype == "ASYNC" |>
+        return fxn kfuncdecl <st> ::
+    <|::
+    elif t == "FXN" |>
+        return fxn kfunccallstmt <st> ::
+    <|::
+    elif t == "CLS" && ptype == "DEC" |>
+        return fxn kclassdecl <st> ::
+    <|::
+    elif t == "CLS" |>
+        return fxn kclassinst <st> ::
+    <|::
+    elif t == "USE" |>
+        return fxn kuse <st> ::
+    <|::
+    elif t == "TRY" |>
+        return fxn ktry <st> ::
+    <|::
+    elif t == "TEST" |>
+        return fxn ktestdecl <st> ::
+    <|::
+    elif t == "TESTCHECK" |>
+        return fxn ktestcheck <st> ::
+    <|::
+    elif t == "TESTRUN" |>
+        return fxn ktestrun <st> ::
+    <|::
+    elif t == "IDENT" && ptype == "LT_OP" |>
+        return fxn kbuiltinstmt <st> ::
+    <|::
+    elif t == "SELF" |>
+        return fxn kidentstmt <st> ::
+    <|::
+    elif t == "IDENT" |>
+        return fxn kidentstmt <st> ::
+    <|::
+
+    msg = "Unexpected token: " ++ t ++ " (" ++ fxn kvalrepr <tok> ++ ")" ::
+    fxn kerror <st, msg> ::
+<|::
+
+fxn dec <ktypeddecl> <st> |>
+    tok = fxn ktake <st> ::
+    dtype = Aget(tok, "value") ::
+    name_tok = fxn kexpect <st, "IDENT", "expected variable name"> ::
+    fxn kexpect <st, "ASSIGN", "expected '='"> ::
+    value = 0 ::
+    if dtype == "lt" |>
+        value = fxn klistlit <st> ::
+    <|::
+    elif dtype == "zl" |>
+        value = fxn ktuplelit <st> ::
+    <|::
+    elif dtype == "ad" |>
+        if fxn kcheck <st, "LBRACE"> |>
+            value = fxn kdictlit <st> ::
+        <|::
+        else |>
+            value = fxn kexpr <st> ::
+        <|::
+    <|::
+    else |>
+        value = fxn kexpr <st> ::
+    <|::
+    fxn kexpectdcolon <st> ::
+    n = fxn knodefromtok <"VarDecl", tok> ::
+    Aset(n, "dtype", dtype) ::
+    Aset(n, "name", Aget(name_tok, "value")) ::
+    Aset(n, "value", value) ::
+    return n ::
+<|::
+
+fxn dec <kdisplay> <st> |>
+    tok = fxn ktake <st> ::
+    val = fxn kexpr <st> ::
+    fxn kexpectdcolon <st> ::
+    n = fxn knodefromtok <"DisplayStmt", tok> ::
+    Aset(n, "value", val) ::
+    return n ::
+<|::
+
+fxn dec <kif> <st> |>
+    tok = fxn ktake <st> ::
+    cond = fxn kexpr <st> ::
+    fxn kexpect <st, "BLOCK_OPEN", "expected '|>' after if condition"> ::
+    then_body = fxn kblock <st> ::
+    lt elifs = 0 ::
+    Lclear(elifs) ::
+    lt else_body = 0 ::
+    Lclear(else_body) ::
+    denta fxn kcheck <st, "ELIF"> |>
+        fxn ktake <st> ::
+        ec = fxn kexpr <st> ::
+        fxn kexpect <st, "BLOCK_OPEN", "expected '|>' after elif condition"> ::
+        eb = fxn kblock <st> ::
+        lt pair = ec, eb ::
+        Ladd(elifs, pair) ::
+    <|::
+    if fxn kcheck <st, "ELSE"> |>
+        fxn ktake <st> ::
+        fxn kexpect <st, "BLOCK_OPEN", "expected '|>' after else"> ::
+        else_body = fxn kblock <st> ::
+    <|::
+    n = fxn knodefromtok <"IfStmt", tok> ::
+    Aset(n, "condition", cond) ::
+    Aset(n, "then_body", then_body) ::
+    Aset(n, "elif_clauses", elifs) ::
+    Aset(n, "else_body", else_body) ::
+    return n ::
+<|::
+
+fxn dec <kfor> <st> |>
+    tok = fxn ktake <st> ::
+    var_tok = fxn kexpect <st, "IDENT", "expected loop variable name"> ::
+    fxn kexpect <st, "BELONGS", "expected 'belongs'"> ::
+    varname = Aget(var_tok, "value") ::
+
+    if fxn kcheck <st, "IN"> |>
+        fxn ktake <st> ::
+        iterable = fxn kexpr <st> ::
+        fxn kexpect <st, "BLOCK_OPEN", "expected '|>'"> ::
+        body = fxn kblock <st> ::
+        n = fxn knodefromtok <"ForEachStmt", tok> ::
+        Aset(n, "var", varname) ::
+        Aset(n, "iterable", iterable) ::
+        Aset(n, "body", body) ::
+        return n ::
+    <|::
+
+    fxn kexpect <st, "RANGE", "expected 'range' or 'in'"> ::
+    fxn kexpect <st, "LPAREN", ""> ::
+    start = fxn kexpr <st> ::
+    fxn kexpect <st, "SEMICOLON", ""> ::
+    end = fxn kexpr <st> ::
+    step = fxn knode <"IntLiteral", 0, 0> ::
+    Aset(step, "value", 1) ::
+    if fxn kcheck <st, "SEMICOLON"> |>
+        fxn ktake <st> ::
+        step = fxn kexpr <st> ::
+    <|::
+    fxn kexpect <st, "RPAREN", ""> ::
+    fxn kexpect <st, "BLOCK_OPEN", "expected '|>'"> ::
+    body = fxn kblock <st> ::
+    n = fxn knodefromtok <"ForRangeStmt", tok> ::
+    Aset(n, "var", varname) ::
+    Aset(n, "start", start) ::
+    Aset(n, "end", end) ::
+    Aset(n, "step", step) ::
+    Aset(n, "body", body) ::
+    return n ::
+<|::
+
+fxn dec <kwhile> <st> |>
+    tok = fxn ktake <st> ::
+    cond = fxn kexpr <st> ::
+    fxn kexpect <st, "BLOCK_OPEN", "expected '|>'"> ::
+    body = fxn kblock <st> ::
+    n = fxn knodefromtok <"WhileStmt", tok> ::
+    Aset(n, "condition", cond) ::
+    Aset(n, "body", body) ::
+    return n ::
+<|::
+
+fxn dec <kreturn> <st> |>
+    tok = fxn ktake <st> ::
+    lt values = 0 ::
+    Lclear(values) ::
+    if !&fxn kcheck <st, "DCOLON"> |>
+        Ladd(values, fxn kexpr <st>) ::
+        denta fxn kcheck <st, "COMMA"> |>
+            fxn ktake <st> ::
+            Ladd(values, fxn kexpr <st>) ::
+        <|::
+    <|::
+    fxn kexpectdcolon <st> ::
+    n = fxn knodefromtok <"ReturnStmt", tok> ::
+    Aset(n, "values", values) ::
+    return n ::
+<|::
+
+fxn dec <kfuncdecl> <st> |>
+    tok = fxn ktake <st> ::
+    is_async = false ::
+    if fxn kcheck <st, "ASYNC"> |>
+        fxn ktake <st> ::
+        is_async = true ::
+    <|::
+    else |>
+        fxn kexpect <st, "DEC", "expected 'dec'"> ::
+    <|::
+    fxn kexpect <st, "LT_OP", "expected '<'"> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+    name_tok = fxn kexpect <st, "IDENT", "expected function name"> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+    fxn kexpect <st, "GT_OP", "expected '>'"> ::
+    lt params = 0 ::
+    Lclear(params) ::
+    if fxn kcheck <st, "LT_OP"> |>
+        params = fxn kangleidents <st> ::
+    <|::
+    lt outp = 0 ::
+    Lclear(outp) ::
+    if fxn kcheck <st, "LT_OP"> |>
+        outp = fxn kangleidents <st> ::
+    <|::
+    fxn kexpect <st, "BLOCK_OPEN", "expected '|>'"> ::
+    body = fxn kblock <st> ::
+    n = fxn knodefromtok <"FuncDecl", tok> ::
+    Aset(n, "name", Aget(name_tok, "value")) ::
+    Aset(n, "params", params) ::
+    Aset(n, "out_params", outp) ::
+    Aset(n, "body", body) ::
+    Aset(n, "is_async", is_async) ::
+    return n ::
+<|::
+
+fxn dec <kfunccallstmt> <st> |>
+    tok = fxn ktake <st> ::
+    target = fxn kpostfix <st> ::
+    lt args = 0 ::
+    Lclear(args) ::
+    if fxn kcheck <st, "LT_OP"> |>
+        args = fxn kangleexprs <st> ::
+    <|::
+    fxn kexpectdcolon <st> ::
+    kind = Aget(target, "kind") ::
+    if kind == "Identifier" |>
+        n = fxn knodefromtok <"FuncCall", tok> ::
+        Aset(n, "name", Aget(target, "name")) ::
+        Aset(n, "args", args) ::
+        return n ::
+    <|::
+    elif kind == "MemberAccess" |>
+        n = fxn knodefromtok <"FuncCall", tok> ::
+        Aset(n, "name", Aget(target, "member")) ::
+        Aset(n, "args", args) ::
+        Aset(n, "obj", Aget(target, "obj")) ::
+        return n ::
+    <|::
+    msg = "Invalid function call target" ::
+    fxn kerror <st, msg> ::
+<|::
+
+fxn dec <kclassdecl> <st> |>
+    tok = fxn ktake <st> ::
+    fxn kexpect <st, "DEC", "expected 'dec'"> ::
+    fxn kexpect <st, "LT_OP", ""> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+    name_tok = fxn kexpect <st, "IDENT", "expected class name"> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+    fxn kexpect <st, "GT_OP", ""> ::
+    parent = "" ::
+    lt borrows = 0 ::
+    Lclear(borrows) ::
+    if fxn kcheck <st, "FROM"> |>
+        fxn ktake <st> ::
+        fxn kexpect <st, "LT_OP", ""> ::
+        Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+        parent_tok = fxn kexpect <st, "IDENT", ""> ::
+        parent = Aget(parent_tok, "value") ::
+        Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+        fxn kexpect <st, "GT_OP", ""> ::
+        fxn kexpect <st, "BORROW", "expected 'borrow'"> ::
+        if fxn kcheck <st, "STAR"> |>
+            fxn ktake <st> ::
+            Ladd(borrows, "*") ::
+        <|::
+        else |>
+            bt = fxn kexpect <st, "IDENT", ""> ::
+            Ladd(borrows, Aget(bt, "value")) ::
+            denta fxn kcheck <st, "COMMA"> |>
+                fxn ktake <st> ::
+                bt = fxn kexpect <st, "IDENT", ""> ::
+                Ladd(borrows, Aget(bt, "value")) ::
+            <|::
+        <|::
+    <|::
+    fxn kexpect <st, "BLOCK_OPEN", "expected '|>'"> ::
+    body = fxn kblock <st> ::
+    n = fxn knodefromtok <"ClassDecl", tok> ::
+    Aset(n, "name", Aget(name_tok, "value")) ::
+    Aset(n, "parent", parent) ::
+    Aset(n, "borrows", borrows) ::
+    Aset(n, "body", body) ::
+    return n ::
+<|::
+
+fxn dec <kclassinst> <st> |>
+    tok = fxn ktake <st> ::
+    cls_tok = fxn kexpect <st, "IDENT", "expected class name"> ::
+    lt args = 0 ::
+    Lclear(args) ::
+    if fxn kcheck <st, "LT_OP"> |>
+        args = fxn kangleexprs <st> ::
+    <|::
+    fxn kexpectdcolon <st> ::
+    n = fxn knodefromtok <"ClassInstantiate", tok> ::
+    Aset(n, "cls_name", Aget(cls_tok, "value")) ::
+    Aset(n, "var_name", "") ::
+    Aset(n, "args", args) ::
+    return n ::
+<|::
+
+fxn dec <kuse> <st> |>
+    tok = fxn ktake <st> ::
+    fname_tok = fxn kexpect <st, "STR_LIT", "expected filename string after 'use'"> ::
+    fxn kexpectdcolon <st> ::
+    n = fxn knodefromtok <"UseStmt", tok> ::
+    Aset(n, "filepath", Aget(fname_tok, "value")) ::
+    lt body = 0 ::
+    Lclear(body) ::
+    Aset(n, "body", body) ::
+    return n ::
+<|::
+
+fxn dec <ktry> <st> |>
+    tok = fxn ktake <st> ::
+    fxn kexpect <st, "BLOCK_OPEN", "expected '|>'"> ::
+    try_body = fxn kblock <st> ::
+    fxn kexpect <st, "CATCH", "expected 'catch'"> ::
+    fxn kexpect <st, "LT_OP", ""> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+    err_tok = fxn kexpect <st, "IDENT", "expected error variable"> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+    fxn kexpect <st, "GT_OP", ""> ::
+    fxn kexpect <st, "BLOCK_OPEN", "expected '|>'"> ::
+    catch_body = fxn kblock <st> ::
+    n = fxn knodefromtok <"TryCatch", tok> ::
+    Aset(n, "try_body", try_body) ::
+    Aset(n, "error_var", Aget(err_tok, "value")) ::
+    Aset(n, "catch_body", catch_body) ::
+    return n ::
+<|::
+
+fxn dec <ktestdecl> <st> |>
+    tok = fxn ktake <st> ::
+    fxn kexpect <st, "DEC", "expected 'dec'"> ::
+    fxn kexpect <st, "LT_OP", ""> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+    name_tok = fxn kexpect <st, "IDENT", "expected test name"> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+    fxn kexpect <st, "GT_OP", ""> ::
+    fxn kexpect <st, "BLOCK_OPEN", "expected '|>'"> ::
+    body = fxn kblock <st> ::
+    n = fxn knodefromtok <"TestDecl", tok> ::
+    Aset(n, "name", Aget(name_tok, "value")) ::
+    Aset(n, "body", body) ::
+    return n ::
+<|::
+
+fxn dec <ktestcheck> <st> |>
+    tok = fxn ktake <st> ::
+    fxn kexpect <st, "LT_OP", ""> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+    first_tok = fxn kcur <st> ::
+    expr = fxn kexpr <st> ::
+    Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+    fxn kexpect <st, "GT_OP", ""> ::
+    ~ tokens[pos-1] is the '>' just consumed (pos >= 2 here, always).
+    gt_tok = Lget(Aget(st, "toks"), Aget(st, "pos") - 1) ::
+    fxn kexpectdcolon <st> ::
+    ~ Keep the original source text so a failure reports the real assertion.
+    text = fxn kstrip <fxn kslice2 <st, first_tok, gt_tok>> ::
+    n = fxn knodefromtok <"BuiltinCall", tok> ::
+    Aset(n, "func", "testcheck") ::
+    lt args = expr ::
+    Aset(n, "args", args) ::
+    Aset(n, "text", text) ::
+    return n ::
+<|::
+
+fxn dec <ktestrun> <st> |>
+    tok = fxn ktake <st> ::
+    fxn kexpect <st, "LPAREN", ""> ::
+    fxn kexpect <st, "RPAREN", ""> ::
+    fxn kexpectdcolon <st> ::
+    n = fxn knodefromtok <"BuiltinCall", tok> ::
+    Aset(n, "func", "testrun") ::
+    lt args = 0 ::
+    Lclear(args) ::
+    Aset(n, "args", args) ::
+    Aset(n, "text", "") ::
+    return n ::
+<|::
+
+fxn dec <kbuiltinstmt> <st> |>
+    tok = fxn ktake <st> ::
+    lt args = 0 ::
+    Lclear(args) ::
+    if fxn kcheck <st, "LT_OP"> |>
+        args = fxn kangleexprs <st> ::
+    <|::
+    fxn kexpectdcolon <st> ::
+    n = fxn knodefromtok <"BuiltinCall", tok> ::
+    Aset(n, "func", Aget(tok, "value")) ::
+    Aset(n, "args", args) ::
+    Aset(n, "text", "") ::
+    return n ::
+<|::
+
+fxn dec <kidentstmt> <st> |>
+    tok = fxn kcur <st> ::
+
+    ~ ClassName varName = cls ClassName <args> ::
+    if Aget(tok, "type") == "IDENT" && Aget(fxn knxt <st, 1>, "type") == "IDENT" |>
+        cls_name = fxn ktake <st> ::
+        var_name = fxn ktake <st> ::
+        fxn kexpect <st, "ASSIGN", ""> ::
+        fxn kexpect <st, "CLS", ""> ::
+        inst_tok = fxn kexpect <st, "IDENT", ""> ::
+        lt args = 0 ::
+        Lclear(args) ::
+        if fxn kcheck <st, "LT_OP"> |>
+            args = fxn kangleexprs <st> ::
+        <|::
+        fxn kexpectdcolon <st> ::
+        n = fxn knodefromtok <"ClassInstantiate", tok> ::
+        Aset(n, "cls_name", Aget(inst_tok, "value")) ::
+        Aset(n, "var_name", Aget(var_name, "value")) ::
+        Aset(n, "args", args) ::
+        return n ::
+    <|::
+
+    target = fxn kpostfix <st> ::
+    if fxn kcheck <st, "ASSIGN"> |>
+        fxn ktake <st> ::
+        val = fxn kexpr <st> ::
+        fxn kexpectdcolon <st> ::
+        n = fxn knodefromtok <"Assignment", tok> ::
+        Aset(n, "target", target) ::
+        Aset(n, "value", val) ::
+        return n ::
+    <|::
+    fxn kexpectdcolon <st> ::
+    return target ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Expressions, in the reference's precedence order.
+~ ---------------------------------------------------------------------------
+
+fxn dec <kexpr> <st> |>
+    return fxn kinfix <st> ::
+<|::
+
+fxn dec <kisinfix> <st> |>
+    if !&fxn kcheck <st, "IDENT"> |>
+        return false ::
+    <|::
+    tok = fxn kcur <st> ::
+    v = Aget(tok, "value") ::
+    return v == "Speeks" &+ v == "Lhas" &+ v == "Zhas" &+ v == "Sfront" &+ v == "Sback" &+ v == "Ahas" ::
+<|::
+
+fxn dec <kinfix> <st> |>
+    left = fxn kor <st> ::
+    denta fxn kisinfix <st> |>
+        tok = fxn ktake <st> ::
+        right = fxn kor <st> ::
+        lt args = left, right ::
+        n = fxn knode <"BuiltinCall", Aget(left, "line"), Aget(left, "col")> ::
+        Aset(n, "func", Aget(tok, "value")) ::
+        Aset(n, "args", args) ::
+        Aset(n, "text", "") ::
+        left = n ::
+    <|::
+    return left ::
+<|::
+
+fxn dec <kor> <st> |>
+    left = fxn kand <st> ::
+    denta fxn kcheck <st, "OR"> |>
+        tok = fxn ktake <st> ::
+        right = fxn kand <st> ::
+        n = fxn knode <"BinOp", Aget(left, "line"), Aget(left, "col")> ::
+        Aset(n, "op", Aget(tok, "value")) ::
+        Aset(n, "left", left) ::
+        Aset(n, "right", right) ::
+        left = n ::
+    <|::
+    return left ::
+<|::
+
+fxn dec <kand> <st> |>
+    left = fxn knot <st> ::
+    denta fxn kcheck <st, "AND"> |>
+        tok = fxn ktake <st> ::
+        right = fxn knot <st> ::
+        n = fxn knode <"BinOp", Aget(left, "line"), Aget(left, "col")> ::
+        Aset(n, "op", Aget(tok, "value")) ::
+        Aset(n, "left", left) ::
+        Aset(n, "right", right) ::
+        left = n ::
+    <|::
+    return left ::
+<|::
+
+fxn dec <knot> <st> |>
+    if fxn kcheck <st, "NOT"> |>
+        tok = fxn ktake <st> ::
+        operand = fxn kcomparison <st> ::
+        n = fxn knodefromtok <"UnaryOp", tok> ::
+        Aset(n, "op", "!&") ::
+        Aset(n, "operand", operand) ::
+        return n ::
+    <|::
+    return fxn kcomparison <st> ::
+<|::
+
+fxn dec <kcomparison> <st> |>
+    left = fxn kconcat <st> ::
+    denta 1 |>
+        tok = fxn kcur <st> ::
+        t = Aget(tok, "type") ::
+        op = "" ::
+        if t == "EQ" &+ t == "NEQ" &+ t == "GTE" &+ t == "LTE" |>
+            fxn ktake <st> ::
+            op = Aget(tok, "value") ::
+        <|::
+        elif t == "LT_OP" && Aget(st, "angle_depth") == 0 |>
+            fxn ktake <st> ::
+            op = Aget(tok, "value") ::
+        <|::
+        elif t == "GT_OP" && Aget(st, "angle_depth") == 0 |>
+            fxn ktake <st> ::
+            op = Aget(tok, "value") ::
+        <|::
+        else |>
+            halt ::
+        <|::
+        right = fxn kconcat <st> ::
+        n = fxn knode <"BinOp", Aget(left, "line"), Aget(left, "col")> ::
+        Aset(n, "op", op) ::
+        Aset(n, "left", left) ::
+        Aset(n, "right", right) ::
+        left = n ::
+    <|::
+    return left ::
+<|::
+
+fxn dec <kconcat> <st> |>
+    left = fxn kadd <st> ::
+    denta fxn kcheck <st, "DPLUS"> |>
+        tok = fxn ktake <st> ::
+        right = fxn kadd <st> ::
+        n = fxn knode <"BinOp", Aget(left, "line"), Aget(left, "col")> ::
+        Aset(n, "op", Aget(tok, "value")) ::
+        Aset(n, "left", left) ::
+        Aset(n, "right", right) ::
+        left = n ::
+    <|::
+    return left ::
+<|::
+
+fxn dec <kadd> <st> |>
+    left = fxn kmul <st> ::
+    denta 1 |>
+        tok = fxn kcur <st> ::
+        t = Aget(tok, "type") ::
+        if t == "PLUS" &+ t == "MINUS" |>
+            fxn ktake <st> ::
+        <|::
+        else |>
+            halt ::
+        <|::
+        right = fxn kmul <st> ::
+        n = fxn knode <"BinOp", Aget(left, "line"), Aget(left, "col")> ::
+        Aset(n, "op", Aget(tok, "value")) ::
+        Aset(n, "left", left) ::
+        Aset(n, "right", right) ::
+        left = n ::
+    <|::
+    return left ::
+<|::
+
+fxn dec <kmul> <st> |>
+    left = fxn kpower <st> ::
+    denta 1 |>
+        tok = fxn kcur <st> ::
+        t = Aget(tok, "type") ::
+        if t == "STAR" &+ t == "SLASH" &+ t == "DSLASH" &+ t == "TSLASH" &+ t == "PERCENT" |>
+            fxn ktake <st> ::
+        <|::
+        else |>
+            halt ::
+        <|::
+        right = fxn kpower <st> ::
+        n = fxn knode <"BinOp", Aget(left, "line"), Aget(left, "col")> ::
+        Aset(n, "op", Aget(tok, "value")) ::
+        Aset(n, "left", left) ::
+        Aset(n, "right", right) ::
+        left = n ::
+    <|::
+    return left ::
+<|::
+
+fxn dec <kpower> <st> |>
+    left = fxn kunary <st> ::
+    if fxn kcheck <st, "CARET"> |>
+        tok = fxn ktake <st> ::
+        right = fxn kpower <st> ::
+        n = fxn knode <"BinOp", Aget(left, "line"), Aget(left, "col")> ::
+        Aset(n, "op", Aget(tok, "value")) ::
+        Aset(n, "left", left) ::
+        Aset(n, "right", right) ::
+        return n ::
+    <|::
+    return left ::
+<|::
+
+fxn dec <kunary> <st> |>
+    if fxn kcheck <st, "MINUS"> |>
+        tok = fxn ktake <st> ::
+        operand = fxn kpostfix <st> ::
+        n = fxn knodefromtok <"UnaryOp", tok> ::
+        Aset(n, "op", "-") ::
+        Aset(n, "operand", operand) ::
+        return n ::
+    <|::
+    return fxn kpostfix <st> ::
+<|::
+
+fxn dec <kpostfix> <st> |>
+    node = fxn kprimary <st> ::
+    denta 1 |>
+        tok = fxn kcur <st> ::
+        t = Aget(tok, "type") ::
+        if t == "DOT" |>
+            fxn ktake <st> ::
+            member = fxn kexpect <st, "IDENT", "expected attribute name"> ::
+            n = fxn knode <"MemberAccess", Aget(member, "line"), Aget(member, "col")> ::
+            Aset(n, "obj", node) ::
+            Aset(n, "member", Aget(member, "value")) ::
+            node = n ::
+        <|::
+        elif t == "LBRACKET" |>
+            fxn ktake <st> ::
+            idx = fxn kexpr <st> ::
+            n = fxn knode <"IndexAccess", Aget(node, "line"), Aget(node, "col")> ::
+            Aset(n, "obj", node) ::
+            Aset(n, "index", idx) ::
+            if fxn kcheck <st, "SEMICOLON"> |>
+                fxn ktake <st> ::
+                ev = fxn kexpr <st> ::
+                Aset(n, "end", ev) ::
+            <|::
+            if fxn kcheck <st, "SEMICOLON"> |>
+                fxn ktake <st> ::
+                sv = fxn kexpr <st> ::
+                Aset(n, "step", sv) ::
+            <|::
+            fxn kexpect <st, "RBRACKET", ""> ::
+            node = n ::
+        <|::
+        else |>
+            halt ::
+        <|::
+    <|::
+    return node ::
+<|::
+
+fxn dec <kprimary> <st> |>
+    tok = fxn kcur <st> ::
+    t = Aget(tok, "type") ::
+
+    if t == "INT_LIT" |>
+        fxn ktake <st> ::
+        n = fxn knodefromtok <"IntLiteral", tok> ::
+        Aset(n, "value", Aget(tok, "value")) ::
+        return n ::
+    <|::
+    elif t == "FLT_LIT" |>
+        fxn ktake <st> ::
+        n = fxn knodefromtok <"FltLiteral", tok> ::
+        Aset(n, "value", Aget(tok, "value")) ::
+        return n ::
+    <|::
+    elif t == "STR_LIT" |>
+        fxn ktake <st> ::
+        v = Aget(tok, "value") ::
+        if Sfind(v, "{") => 0 && Sfind(v, "}") => 0 |>
+            return fxn ktemplate <st, v, Aget(tok, "line"), Aget(tok, "col")> ::
+        <|::
+        n = fxn knodefromtok <"StrLiteral", tok> ::
+        Aset(n, "value", v) ::
+        return n ::
+    <|::
+    elif t == "BOOL_LIT" |>
+        fxn ktake <st> ::
+        n = fxn knodefromtok <"BoolLiteral", tok> ::
+        if Aget(tok, "value") == "true" |>
+            Aset(n, "value", true) ::
+        <|::
+        else |>
+            Aset(n, "value", false) ::
+        <|::
+        return n ::
+    <|::
+    elif t == "VOID" |>
+        fxn ktake <st> ::
+        return fxn knodefromtok <"VoidLiteral", tok> ::
+    <|::
+    elif t == "LPAREN" |>
+        fxn ktake <st> ::
+        e = fxn kexpr <st> ::
+        fxn kexpect <st, "RPAREN", ""> ::
+        return e ::
+    <|::
+    elif t == "ASK" |>
+        fxn ktake <st> ::
+        fxn kexpect <st, "LT_OP", ""> ::
+        Aset(st, "angle_depth", Aget(st, "angle_depth") + 1) ::
+        prompt = fxn kexpr <st> ::
+        Aset(st, "angle_depth", Aget(st, "angle_depth") - 1) ::
+        fxn kexpect <st, "GT_OP", ""> ::
+        n = fxn knodefromtok <"AskExpr", tok> ::
+        Aset(n, "prompt", prompt) ::
+        return n ::
+    <|::
+    elif t == "FXN" |>
+        fxn ktake <st> ::
+        name_tok = fxn kexpect <st, "IDENT", ""> ::
+        lt args = 0 ::
+        Lclear(args) ::
+        if fxn kcheck <st, "LT_OP"> |>
+            args = fxn kangleexprs <st> ::
+        <|::
+        n = fxn knodefromtok <"FuncCall", tok> ::
+        Aset(n, "name", Aget(name_tok, "value")) ::
+        Aset(n, "args", args) ::
+        return n ::
+    <|::
+    elif t == "SELF" |>
+        fxn ktake <st> ::
+        n = fxn knodefromtok <"Identifier", tok> ::
+        Aset(n, "name", "self") ::
+        return n ::
+    <|::
+    elif t == "IDENT" |>
+        fxn ktake <st> ::
+        if fxn kcheck <st, "LPAREN"> |>
+            fxn ktake <st> ::
+            lt args = 0 ::
+            Lclear(args) ::
+            if !&fxn kcheck <st, "RPAREN"> |>
+                Ladd(args, fxn kexpr <st>) ::
+                denta fxn kcheck <st, "COMMA"> |>
+                    fxn ktake <st> ::
+                    Ladd(args, fxn kexpr <st>) ::
+                <|::
+            <|::
+            fxn kexpect <st, "RPAREN", ""> ::
+            n = fxn knodefromtok <"BuiltinCall", tok> ::
+            Aset(n, "func", Aget(tok, "value")) ::
+            Aset(n, "args", args) ::
+            Aset(n, "text", "") ::
+            return n ::
+        <|::
+        n = fxn knodefromtok <"Identifier", tok> ::
+        Aset(n, "name", Aget(tok, "value")) ::
+        return n ::
+    <|::
+
+    msg = "Unexpected token in expression: " ++ t ++ " (" ++ fxn kvalrepr <tok> ++ ")" ::
+    fxn kerror <st, msg> ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Program: Parser.parse().
+~ ---------------------------------------------------------------------------
+
+fxn dec <kparse> <st> |>
+    ad prog = { "kind", "Program" }; { "line", 1 }; { "col", 1 } ::
+    lt body = 0 ::
+    Lclear(body) ::
+    denta !&fxn kcheck <st, "EOF"> |>
+        if fxn kcheck <st, "DCOLON"> |>
+            fxn ktake <st> ::
+        <|::
+        else |>
+            stmt = fxn kstmt <st> ::
+            Ladd(body, stmt) ::
+        <|::
+    <|::
+    Aset(prog, "body", body) ::
+    return prog ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  The canonical dump (mirrors cmd_astdump in files/katlans.py).
+~  st carries "schema" (kind -> "field:CODE,...") and "out" (line buffer).
+~  Codes: S str, I int, F float, B bool, N node-or-None, L list.
+~ ---------------------------------------------------------------------------
+
+fxn dec <kpad> <ind> |>
+    out = "" ::
+    i = 0 ::
+    denta i < ind * 2 |>
+        out = out ++ " " ::
+        i = i + 1 ::
+    <|::
+    return out ::
+<|::
+
+fxn dec <kaddline> <st, s> |>
+    out = Aget(st, "out") ::
+    if out == "" |>
+        Aset(st, "out", s) ::
+    <|::
+    else |>
+        Aset(st, "out", out ++ "\n" ++ s) ::
+    <|::
+<|::
+
+~ Python repr() of a scalar dump value.
+fxn dec <ksc> <v> |>
+    tv = type(v) ::
+    if tv == "str" |>
+        return fxn krepr <v> ::
+    <|::
+    elif tv == "int" |>
+        return S(v) ::
+    <|::
+    elif tv == "flt" |>
+        return fxn kfmtf <v> ::
+    <|::
+    elif tv == "bool" |>
+        if v |>
+            return "True" ::
+        <|::
+        else |>
+            return "False" ::
+        <|::
+    <|::
+    return "None" ::
+<|::
+
+fxn dec <kdumpv> <v, ind, st> |>
+    pad = fxn kpad <ind> ::
+    tv = type(v) ::
+    if tv == "ad" |>
+        fxn kdumpnode <v, ind, st> ::
+        return ::
+    <|::
+    if tv == "lt" |>
+        if Llen(v) == 0 |>
+            fxn kaddline <st, pad ++ "[]"> ::
+        <|::
+        else |>
+            fxn kaddline <st, pad ++ "["> ::
+            i = 0 ::
+            n = Llen(v) ::
+            denta i < n |>
+                fxn kdumpv <Lget(v, i), ind + 1, st> ::
+                i = i + 1 ::
+            <|::
+            fxn kaddline <st, pad ++ "]"> ::
+        <|::
+        return ::
+    <|::
+    fxn kaddline <st, pad ++ fxn ksc <v>> ::
+<|::
+
+fxn dec <kdumpf> <name, v, code, ind, st> |>
+    pad = fxn kpad <ind> ::
+    tv = type(v) ::
+    if code == "N" |>
+        if tv == "ad" |>
+            fxn kaddline <st, pad ++ name ++ ":"> ::
+            fxn kdumpnode <v, ind + 1, st> ::
+        <|::
+        else |>
+            fxn kaddline <st, pad ++ name ++ ": None"> ::
+        <|::
+        return ::
+    <|::
+    if code == "L" |>
+        if Llen(v) == 0 |>
+            fxn kaddline <st, pad ++ name ++ ": []"> ::
+        <|::
+        else |>
+            fxn kaddline <st, pad ++ name ++ ": ["> ::
+            i = 0 ::
+            n = Llen(v) ::
+            denta i < n |>
+                fxn kdumpv <Lget(v, i), ind + 1, st> ::
+                i = i + 1 ::
+            <|::
+            fxn kaddline <st, pad ++ "]"> ::
+        <|::
+        return ::
+    <|::
+    fxn kaddline <st, pad ++ name ++ ": " ++ fxn ksc <v>> ::
+<|::
+
+fxn dec <kdumpnode> <n, ind, st> |>
+    pad = fxn kpad <ind> ::
+    kind = Aget(n, "kind") ::
+    line = Aget(n, "line") ::
+    col = Aget(n, "col") ::
+    fxn kaddline <st, pad ++ kind ++ " " ++ S(line) ++ ":" ++ S(col)> ::
+    sch = Aget(st, "schema") ::
+    spec = Aget(sch, kind) ::
+    if type(spec) == "void" |>
+        return ::
+    <|::
+    parts = Schop(spec, ",") ::
+    i = 0 ::
+    np = Llen(parts) ::
+    denta i < np |>
+        kv = Schop(Lget(parts, i), ":") ::
+        fname2 = Lget(kv, 0) ::
+        code = Lget(kv, 1) ::
+        fxn kdumpf <fname2, Aget(n, fname2), code, ind + 1, st> ::
+        i = i + 1 ::
+    <|::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Driver:  kparse <file.kl>
+~ ---------------------------------------------------------------------------
+
+args = cliargs() ::
+if Llen(args) < 1 |>
+    display "usage: kparse <file.kl>" ::
+    exit(1) ::
+<|::
+
+path = args[0] ::
+if !&fexists(path) |>
+    head = "[Error]" ::
+    if istty() |>
+        head = chr(27) ++ "[31m" ++ head ++ chr(27) ++ "[0m" ::
+    <|::
+    display head ++ " File not found: " ++ path ::
+    exit(1) ::
+<|::
+
+src = fread(path) ::
+fname = fbase(path) ::
+ad st = { "src", src }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", fname }; { "source", src } ::
+
+fxn klex <st, kwmap> ::
+
+Aset(st, "pos", 0) ::
+Aset(st, "angle_depth", 0) ::
+Aset(st, "kw", kwmap) ::
+
+~ Python builds line starts lazily as splitlines(keepends=True) offsets;
+~ recording the offset after every \n gives the same values (CRLF included).
+lt ls = 0 ::
+Lclear(ls) ::
+Ladd(ls, 0) ::
+i = 0 ::
+n = Slen(src) ::
+denta i < n |>
+    if src[i] == "\n" |>
+        Ladd(ls, i + 1) ::
+    <|::
+    i = i + 1 ::
+<|::
+Aset(st, "line_starts", ls) ::
+
+ad schema =
+    { "Program", "body:L" }
+    ; { "IntLiteral", "value:I" }
+    ; { "FltLiteral", "value:F" }
+    ; { "StrLiteral", "value:S" }
+    ; { "BoolLiteral", "value:B" }
+    ; { "TemplateString", "parts:L" }
+    ; { "Identifier", "name:S" }
+    ; { "MemberAccess", "obj:N,member:S" }
+    ; { "IndexAccess", "obj:N,index:N,end:N,step:N" }
+    ; { "VarDecl", "dtype:S,name:S,value:N" }
+    ; { "Assignment", "target:N,value:N" }
+    ; { "BinOp", "op:S,left:N,right:N" }
+    ; { "UnaryOp", "op:S,operand:N" }
+    ; { "ListLiteral", "elements:L" }
+    ; { "TupleLiteral", "elements:L" }
+    ; { "DictLiteral", "pairs:L" }
+    ; { "DisplayStmt", "value:N" }
+    ; { "AskExpr", "prompt:N" }
+    ; { "IfStmt", "condition:N,then_body:L,elif_clauses:L,else_body:L" }
+    ; { "ForRangeStmt", "var:S,start:N,end:N,step:N,body:L" }
+    ; { "ForEachStmt", "var:S,iterable:N,body:L" }
+    ; { "WhileStmt", "condition:N,body:L" }
+    ; { "ReturnStmt", "values:L" }
+    ; { "FuncDecl", "name:S,params:L,out_params:L,body:L,is_async:B" }
+    ; { "FuncCall", "name:S,args:L,obj:N" }
+    ; { "BuiltinCall", "func:S,args:L,text:S" }
+    ; { "ClassDecl", "name:S,parent:S,borrows:L,body:L" }
+    ; { "ClassInstantiate", "cls_name:S,var_name:S,args:L" }
+    ; { "TestDecl", "name:S,body:L" }
+    ; { "UseStmt", "filepath:S,body:L" }
+    ; { "TryCatch", "try_body:L,error_var:S,catch_body:L" }
+    ::
+Aset(st, "schema", schema) ::
+Aset(st, "out", "") ::
+
+prog = fxn kparse <st> ::
+fxn kdumpnode <prog, 0, st> ::
+display Aget(st, "out") ::
