@@ -20,9 +20,18 @@ Stage 2a (parser, runs once files/klc/kparse.kl exists):
     diffs its stdout against `python files/katlans.py astdump <file>` —
     byte for byte, exit code for exit code, including error output.
 
-Stage 3 (compiler, runs once files/klc/klc exists):
-    Emits C for every .kl file twice — once with the Python reference
-    compiler, once with the Katlans-written compiler — and diffs the C.
+Stage 3 (codegen, runs once files/klc/kgen.kl exists):
+    Builds the Katlans-written code generator with the reference compiler,
+    runs it on every .kl file plus edge cases, parse-error cases, codegen
+    error cases, and a missing path — and diffs its raw C output against
+    `python files/katlans.py emit <file>` byte for byte, exit code for exit
+    code. The only normalization is the `(resolved: ...)` absolute path in
+    use-not-found errors, which the reference prints with os.path.normcase
+    while k_fjoin joins with `/`.
+
+Stage 4 (legacy, informational):
+    Diffs a fully self-hosted `klc` binary against the reference once one
+    has been built into files/klc/. Skipped until then.
 
 Usage:
     python bootstrap_check.py            # stage 0, plus whichever later stages exist
@@ -31,6 +40,7 @@ Usage:
 
 import os
 import sys
+import re
 import glob
 import shutil
 import argparse
@@ -91,6 +101,31 @@ PARSE_ERROR_CASES = {
     "err_badname.kl": "int 5 = 6 ::\n",
     "err_nocond.kl": "denta |> <|::\n",
 }
+
+
+# Sources that parse but must fail in codegen with byte-identical error
+# output and exit code in both the reference and kgen. (`range` as a
+# statement is excluded: the reference adds a difflib hint that kgen does
+# not reproduce, and the construct is unreachable — `range` is a keyword,
+# so a bare range statement never reaches codegen.)
+CODEGEN_ERROR_CASES = {
+    "err_undefvar.kl": "display zzz ::\n",
+    "err_unknownbuiltin.kl": "zzbogus(1) ::\n",
+    # The reference prints the resolved include path through os.path.normcase
+    # (lowercased, backslashes); k_fjoin joins with `/`. The path itself is
+    # normalized away before comparing.
+    "err_use_missing.kl": 'use "no_such_file_here.kl" ::\ndisplay "hi" ::\n',
+}
+
+
+# The reference lowercases the absolute path in "File not found ... (resolved: ...)"
+# on Windows; kgen keeps the on-disk case and joins with '/'. Everything else
+# in that message must still match byte for byte.
+_RESOLVED_RE = re.compile(rb"\(resolved: [^)]*\)")
+
+
+def _norm_resolved(data: bytes) -> bytes:
+    return _RESOLVED_RE.sub(b"(resolved: <path>)", data)
 
 
 def all_kl_files():
@@ -171,7 +206,7 @@ def run_klex_tokens(klex, path):
     return r.stdout, r.returncode
 
 
-def _first_diffs(a, b, limit=4):
+def _first_diffs(a, b, limit=4, label="klex"):
     la = a.split(b"\n")
     lb = b.split(b"\n")
     out = []
@@ -181,7 +216,7 @@ def _first_diffs(a, b, limit=4):
         if x != y:
             out.append(f"line {i + 1}\n"
                        f"        |   ref: {x!r}\n"
-                       f"        |   klex: {y!r}")
+                       f"        |   {label}: {y!r}")
             if len(out) >= limit:
                 out.append("        |   ...")
                 break
@@ -283,7 +318,7 @@ def stage2a_parse(files):
         else:
             print(f"  {RED}DIFF{RESET} {name}  "
                   f"(ref exit {ref_rc}, kparse exit {kparse_rc})")
-            for d in _first_diffs(ref_out, kparse_out):
+            for d in _first_diffs(ref_out, kparse_out, label="kparse"):
                 print(f"        | {d}")
             mismatched.append(name)
     return mismatched
@@ -301,11 +336,78 @@ def find_klc():
     return None
 
 
-def stage3_diff(files):
-    """Reference compiler and self-hosted compiler must agree on every file."""
+def run_ref_emit_raw(path):
+    """Raw stdout bytes + exit code of `katlans.py emit <path>`.
+
+    Unlike emit() this keeps the trailing newline and every byte of error
+    output, because stage 3 compares byte for byte.
+    """
+    r = subprocess.run([sys.executable, KL, "emit", path],
+                       capture_output=True, timeout=90, cwd=PROJECT,
+                       env=REF_ENV)
+    return r.stdout, r.returncode
+
+
+def run_kgen(kgen, path):
+    """Raw stdout bytes + exit code of the compiled code generator."""
+    runtime = os.path.join(ROOT, "runtime", "katlans.h")
+    r = subprocess.run([kgen, path, runtime], capture_output=True,
+                       timeout=90, cwd=PROJECT)
+    return r.stdout, r.returncode
+
+
+def stage3_kgen(files):
+    """The Katlans-written code generator must emit byte-identical C."""
+    print(f"\n{CYAN}== Stage 3: Katlans-written codegen vs reference =={RESET}")
+    kgen = build_tool("kgen")
+    if not kgen:
+        print(f"  {CYAN}SKIPPED{RESET} - {os.path.relpath(os.path.join(REF_DIR, 'kgen.kl'), PROJECT)} "
+              f"does not exist yet.")
+        return []
+
+    # build_tool() re-created BUILD_DIR, so regenerate every case here.
+    case_dir = os.path.join(BUILD_DIR, "cases")
+    os.makedirs(case_dir, exist_ok=True)
+    cases = list(files)
+    for name, src in {**EDGE_CASES, **PARSE_ERROR_CASES,
+                      **CODEGEN_ERROR_CASES}.items():
+        p = os.path.join(case_dir, name)
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(src)
+        cases.append(p)
+    # A path that does not exist: the reference reports it and so must kgen.
+    cases.append(os.path.join(case_dir, "definitely-not-here.kl"))
+
+    mismatched = []
+    for f in cases:
+        name = os.path.relpath(f, ROOT)
+        try:
+            ref_out, ref_rc = run_ref_emit_raw(f)
+            kgen_out, kgen_rc = run_kgen(kgen, f)
+        except subprocess.TimeoutExpired:
+            print(f"  {RED}FAIL{RESET} {name}: timed out")
+            mismatched.append(name)
+            continue
+
+        ref_out = _norm_resolved(ref_out)
+        kgen_out = _norm_resolved(kgen_out)
+        if ref_out == kgen_out and ref_rc == kgen_rc:
+            print(f"  {GREEN}OK{RESET}   {name}  identical C "
+                  f"(exit {ref_rc})")
+        else:
+            print(f"  {RED}DIFF{RESET} {name}  "
+                  f"(ref exit {ref_rc}, kgen exit {kgen_rc})")
+            for d in _first_diffs(ref_out, kgen_out, label="kgen"):
+                print(f"        | {d}")
+            mismatched.append(name)
+    return mismatched
+
+
+def stage4_diff(files):
+    """Legacy stage: a fully self-hosted `klc` binary vs the reference."""
     klc = find_klc()
     if not klc:
-        print(f"\n{CYAN}== Stage 3: self-hosted compiler =={RESET}")
+        print(f"\n{CYAN}== Stage 4: self-hosted compiler (klc) =={RESET}")
         print(f"  {CYAN}SKIPPED{RESET} - the Katlans-written compiler "
               f"does not exist yet ({os.path.relpath(REF_DIR, PROJECT)}).")
         print("          Implement it in Katlans, then this job starts "
@@ -360,6 +462,8 @@ def main():
             print(f"  .bootstrap/cases/{name}  (generated edge case)")
         for name in sorted(PARSE_ERROR_CASES):
             print(f"  .bootstrap/cases/{name}  (generated parse-error case)")
+        for name in sorted(CODEGEN_ERROR_CASES):
+            print(f"  .bootstrap/cases/{name}  (generated codegen-error case)")
         return 0
 
     print(f"\n{CYAN}== Stage 0: full pipeline on every .kl file =={RESET}")
@@ -370,9 +474,11 @@ def main():
 
     parse_bad = stage2a_parse(files)
 
-    comp_bad = stage3_diff(files)
+    comp_bad = stage3_kgen(files)
 
-    failed = bad + lex_bad + parse_bad + comp_bad
+    legacy_bad = stage4_diff(files)
+
+    failed = bad + lex_bad + parse_bad + comp_bad + legacy_bad
     if failed:
         print(f"\n{RED}FAILED{RESET}: {', '.join(sorted(set(failed)))}")
         return 1

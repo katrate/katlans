@@ -487,23 +487,12 @@ class CodeGen:
         # Class names must be known before any body references them
         self._collect_names(program.body)
 
-        # Emit all function declarations (direct + from UseStmt bodies)
-        for node in program.body:
-            if isinstance(node, FuncDecl):
-                self._gen_func_decl(node)
-            elif isinstance(node, UseStmt):
-                for n in node.body:
-                    if isinstance(n, FuncDecl):
-                        self._gen_func_decl(n)
+        # Emit all function declarations (direct + from UseStmt bodies,
+        # recursively — an included file may itself `use` another file)
+        self._emit_funcs(program.body)
 
         # Emit all class declarations
-        for node in program.body:
-            if isinstance(node, ClassDecl):
-                self._gen_class_decl(node)
-            elif isinstance(node, UseStmt):
-                for n in node.body:
-                    if isinstance(n, ClassDecl):
-                        self._gen_class_decl(n)
+        self._emit_classes(program.body)
 
         # Main function — emit only statements (not func/class decls)
         self._emit_raw("int main(int argc, char **argv) {")
@@ -547,6 +536,22 @@ class CodeGen:
                 self._class_names.add(node.name)
             elif isinstance(node, UseStmt):
                 self._collect_names(node.body)
+
+    def _emit_funcs(self, body: list):
+        """Emit function definitions in body order, recursing into `use`."""
+        for node in body:
+            if isinstance(node, FuncDecl):
+                self._gen_func_decl(node)
+            elif isinstance(node, UseStmt):
+                self._emit_funcs(node.body)
+
+    def _emit_classes(self, body: list):
+        """Emit class definitions in body order, recursing into `use`."""
+        for node in body:
+            if isinstance(node, ClassDecl):
+                self._gen_class_decl(node)
+            elif isinstance(node, UseStmt):
+                self._emit_classes(node.body)
 
     # ── Statement dispatch ─────────────────────────────────────────────────
 

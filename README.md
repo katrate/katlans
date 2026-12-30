@@ -1,7 +1,7 @@
 # Katlans Programming Language
 
 > **Author:** katrate (github.com/katrate)
-> **Version:** 1.10
+> **Version:** 1.11
 > **Extension:** `.kl`
 > **Pipeline:** `.kl` → Lexer → Parser → AST → CodeGen → C → `gcc` → Binary
 
@@ -453,10 +453,21 @@ their message instead and return a default value.
 
 ### Bootstrap check
 
-`python files/bootstrap_check.py` emits C for every `.kl` file — catching
-unknown built-ins and undefined variables at compile time — and, once the
-Katlans-written compiler exists in `files/klc/`, diffs its output against the
-Python reference byte for byte.
+`python files/bootstrap_check.py` runs four stages:
+
+- **Stage 0** — emits C for every `.kl` file, catching unknown built-ins and
+  undefined variables at compile time.
+- **Stage 1** — builds the Katlans-written lexer (`files/klc/klex.kl`) and
+  diffs its token stream against `katlans.py tokens` byte for byte.
+- **Stage 2a** — builds the Katlans-written parser (`files/klc/kparse.kl`)
+  and diffs its AST dump against `katlans.py astdump` byte for byte.
+- **Stage 3** — builds the Katlans-written code generator
+  (`files/klc/kgen.kl`) and diffs the C it emits against `katlans.py emit`
+  byte for byte, including error cases.
+
+Every stage compares raw bytes and exit codes; the only normalization is the
+absolute path in `File not found ... (resolved: ...)` messages, which the
+reference lowercases on Windows while `k_fjoin` keeps the on-disk case.
 
 ---
 

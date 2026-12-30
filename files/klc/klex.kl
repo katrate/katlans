@@ -37,20 +37,19 @@ fxn klex <st, kwmap> ::
 
 ~ Format each token as `Token(TYPE, VALUE, line:col)`.  Nothing is printed
 ~ until the whole file lexed, so an error mid-way emits no tokens at all.
+~ Each token is displayed on its own rather than accumulated into one giant
+~ string: `out = out ++ ...` per token is O(total^2) and turns a 90 KB file
+~ into a minute of string copying.
 toks = Aget(st, "toks") ::
-out = "" ::
-i = 0 ::
 n = Llen(toks) ::
-denta i < n |>
-    t = Lget(toks, i) ::
-    piece = "Token(" ++ Aget(t, "type") ++ ", " ++ fxn kvalrepr <t> ++ ", " ++ S(Aget(t, "line")) ++ ":" ++ S(Aget(t, "col")) ++ ")" ::
-    if out == "" |>
-        out = piece ::
-    <|::
-    else |>
-        out = out ++ "\n" ++ piece ::
-    <|::
-    i = i + 1 ::
+if n == 0 |>
+    display "" ::
 <|::
-
-display out ::
+else |>
+    i = 0 ::
+    denta i < n |>
+        t = Lget(toks, i) ::
+        display "Token(" ++ Aget(t, "type") ++ ", " ++ fxn kvalrepr <t> ++ ", " ++ S(Aget(t, "line")) ++ ":" ++ S(Aget(t, "col")) ++ ")" ::
+        i = i + 1 ::
+    <|::
+<|::
