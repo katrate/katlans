@@ -41,8 +41,7 @@ Aset(st, "pos", 0) ::
 Aset(st, "angle_depth", 0) ::
 Aset(st, "kw", kwmap) ::
 
-~ Python builds line starts lazily as splitlines(keepends=True) offsets;
-~ recording the offset after every \n gives the same values (CRLF included).
+~ Line starts are the offset recorded after every \n (CRLF included).
 lt ls = 0 ::
 Lclear(ls) ::
 Ladd(ls, 0) ::

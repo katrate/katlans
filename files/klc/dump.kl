@@ -37,7 +37,7 @@ fxn dec <kaddline> <st, s> |>
     Aset(st, "nlines", Aget(st, "nlines") + 1) ::
 <|::
 
-~ Python repr() of a scalar dump value.
+~ Printed form of a scalar dump value.
 fxn dec <ksc> <v> |>
     tv = type(v) ::
     if tv == "str" |>

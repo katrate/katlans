@@ -449,7 +449,7 @@ def _test_forward(args) -> list:
 
 
 # ── Version & update URLs ────────────────────────────────────────────────
-KATLANS_VERSION = "1.12"
+KATLANS_VERSION = "1.13"
 
 # GitHub repo for updates (override with env var KATLANS_REPO)
 GITHUB_REPO = os.environ.get("KATLANS_REPO", "katrate/katlans")
@@ -638,76 +638,130 @@ BANNER = f"""
 """
 
 
+# ── Command-line interface ────────────────────────────────────────────────
+# Hand-rolled on purpose: the CLI should read like Katlans, not like
+# argparse's default formatter (no `[-h]`, no `{a,b,c}` braces).  The
+# contract argparse gave us is kept exactly: no command -> banner + usage
+# and exit 0; an unknown command, an unknown option, a missing value or a
+# missing argument -> message + usage and exit 2.  Everything is written
+# to stdout (like _read's errors and like the self-hosted klc driver);
+# the exit code carries failure.
+
+COMMANDS = (
+    ("run",     "Compile and run a .kl file"),
+    ("build",   "Compile a .kl file to a binary"),
+    ("emit",    "Print generated C code"),
+    ("tokens",  "Print token stream (debug)"),
+    ("ast",     "Print AST (debug)"),
+    ("astdump", "Print canonical AST dump (bootstrap)"),
+    ("test",    "Run test suite"),
+    ("setup",   "One-time setup (compiler + PATH)"),
+    ("update",  "Self-update from GitHub releases"),
+    ("version", "Print the version"),
+)
+
+# Options each command accepts.  "-o"/"--output" take a value; the rest
+# are boolean flags.  _ALLOWED lists them per command; anything else is
+# an unrecognized option (exit 2, like argparse).
+_VALUE_OPTS = {"-o": "output", "--output": "output"}
+_FLAG_OPTS = {"--emit": "emit", "--exec": "force_exec", "--fast": "fast",
+              "--interactive": "interactive",
+              "--update-golden": "update_golden", "--list": "list_only"}
+_ALLOWED = {"build": ("-o", "--output"),
+            "test": tuple(_FLAG_OPTS)}
+_POSITIONALS = {"run": 1, "build": 1, "emit": 1, "tokens": 1, "ast": 1,
+                "astdump": 1, "test": (0, 1), "setup": 0, "update": 0,
+                "version": 0}
+
+
+def _usage() -> str:
+    lines = ["usage: katlans <command> [options]", "", "commands:"]
+    for name, help_text in COMMANDS:
+        lines.append(f"  {name:<9} {help_text}")
+    lines += ["", "options:",
+              "  -h, --help   Show this help", "", "examples:",
+              "  katlans run   hello.kl          Compile and run",
+              "  katlans build hello.kl -o hi   Build a binary",
+              "  katlans emit  hello.kl          Show generated C",
+              "  katlans test  --fast            Quick test run"]
+    return "\n".join(lines)
+
+
+def _cli_error(message: str) -> None:
+    """Katlans-style CLI error: red [Error] + usage, then exit 2."""
+    print(f"{_red('[Error]')} {message}")
+    print(_usage())
+    sys.exit(2)
+
+
+def cmd_version(args):
+    print(KATLANS_VERSION)
+
+
 def main():
-    p = argparse.ArgumentParser(
-        prog="katlans",
-        description="The Katlans Programming Language Compiler",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  katlans run   hello.kl              Compile and run
-  katlans emit  hello.kl              Show generated C code
-  katlans setup                       One-time setup (compiler + PATH)
-  katlans update                      Self-update from GitHub
-  katlans test                        Run all tests
-        """
-    )
-    sub = p.add_subparsers(dest="cmd")
+    argv = sys.argv[1:]
 
-    r = sub.add_parser("run",    help="Compile and run a .kl file")
-    r.add_argument("file")
-
-    b = sub.add_parser("build",  help="Compile a .kl file to a binary")
-    b.add_argument("file")
-    b.add_argument("-o", "--output", default=None)
-
-    e = sub.add_parser("emit",   help="Print generated C code")
-    e.add_argument("file")
-
-    t = sub.add_parser("test",   help="Run test suite")
-    t.add_argument("file", nargs="?", default=None)
-    t.add_argument("--emit", action="store_true", help="Structural check only (no C compiler)")
-    t.add_argument("--exec", dest="force_exec", action="store_true",
-                   help="Compile and run the tests (default when gcc is available)")
-    t.add_argument("--fast", action="store_true",
-                   help="Skip slow/network/interactive tests")
-    t.add_argument("--interactive", action="store_true",
-                   help="Also run tests that block on human input")
-    t.add_argument("--update-golden", action="store_true",
-                   help="Snapshot current output into files/expected/")
-    t.add_argument("--list", dest="list_only", action="store_true", help="List tests")
-
-    s = sub.add_parser("setup",  help="One-time setup (install compiler, add to PATH)")
-    u = sub.add_parser("update", help="Self-update from GitHub releases")
-
-    tk = sub.add_parser("tokens", help="Print token stream (debug)")
-    tk.add_argument("file")
-
-    a = sub.add_parser("ast",    help="Print AST (debug)")
-    a.add_argument("file")
-
-    ad = sub.add_parser("astdump", help="Print canonical AST dump (bootstrap)")
-    ad.add_argument("file")
-
-    args = p.parse_args()
-
-    commands = {
-        "run":    cmd_run,
-        "build":  cmd_build,
-        "emit":   cmd_emit,
-        "test":   cmd_test,
-        "tokens": cmd_tokens,
-        "ast":    cmd_ast,
-        "astdump": cmd_astdump,
-        "setup":  cmd_setup,
-        "update": cmd_update,
-    }
-
-    if args.cmd in commands:
-        commands[args.cmd](args)
-    else:
+    # No command: banner + usage, exit 0 (what argparse's fallback did).
+    if not argv:
         print(BANNER)
-        p.print_help()
+        print(_usage())
+        return
+
+    command = argv[0]
+    if command in ("-h", "--help", "help"):
+        print(_usage())
+        return
+    if command not in [name for name, _ in COMMANDS]:
+        _cli_error(f"Unknown command: {command}")
+
+    rest = argv[1:]
+    if any(a in ("-h", "--help") for a in rest):
+        print(_usage())
+        return
+
+    allowed = _ALLOWED.get(command, ())
+    positionals = []
+    # argparse.Namespace keeps every cmd_* function's attribute contract.
+    args = argparse.Namespace(file=None, output=None, emit=False,
+                              force_exec=False, fast=False,
+                              interactive=False, update_golden=False,
+                              list_only=False)
+    i = 0
+    while i < len(rest):
+        token = rest[i]
+        if token in _VALUE_OPTS:
+            if token not in allowed:
+                _cli_error(f"Unrecognized option: {token}")
+            if i + 1 >= len(rest):
+                _cli_error(f"Option {token} requires a value")
+            setattr(args, _VALUE_OPTS[token], rest[i + 1])
+            i += 2
+        elif token in _FLAG_OPTS:
+            if token not in allowed:
+                _cli_error(f"Unrecognized option: {token}")
+            setattr(args, _FLAG_OPTS[token], True)
+            i += 1
+        elif token.startswith("-") and token != "-":
+            _cli_error(f"Unrecognized option: {token}")
+        else:
+            positionals.append(token)
+            i += 1
+
+    arity = _POSITIONALS[command]
+    if isinstance(arity, tuple):
+        if not arity[0] <= len(positionals) <= arity[1]:
+            _cli_error(f"Too many arguments for {command}")
+    elif len(positionals) < arity:
+        _cli_error("Missing argument: file")
+    elif len(positionals) > arity:
+        _cli_error(f"Too many arguments for {command}")
+    args.file = positionals[0] if positionals else None
+
+    handlers = {"run": cmd_run, "build": cmd_build, "emit": cmd_emit,
+                "tokens": cmd_tokens, "ast": cmd_ast, "astdump": cmd_astdump,
+                "test": cmd_test, "setup": cmd_setup, "update": cmd_update,
+                "version": cmd_version}
+    handlers[command](args)
 
 
 if __name__ == "__main__":

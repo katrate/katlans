@@ -23,7 +23,7 @@ ad kwmap = { "int", "KW_INT" }; { "flt", "KW_FLT" }; { "lt", "KW_LT" }; { "zl", 
 ~  in place, which is how every helper talks back to the caller.
 ~ ---------------------------------------------------------------------------
 
-~ Advance one character, tracking line and column exactly like Lexer._advance.
+~ Advance one character, tracking line and column.
 fxn dec <kadv> <st> |>
     p = Aget(st, "pos") ::
     c = Aget(st, "src")[p] ::
@@ -37,7 +37,7 @@ fxn dec <kadv> <st> |>
     <|::
 <|::
 
-~ Peek at src[pos + off]; "" past the end (Lexer._peek).
+~ Peek at src[pos + off]; "" past the end.
 fxn dec <kpeek> <st, off> |>
     src = Aget(st, "src") ::
     p = Aget(st, "pos") + off ::
@@ -47,7 +47,7 @@ fxn dec <kpeek> <st, off> |>
     return src[p] ::
 <|::
 
-~ Escape-sequence table from Lexer._read_string.
+~ Escape-sequence table for string literals.
 fxn dec <kescape> <esc> |>
     if esc == "n" |>
         return "\n" ::
@@ -67,7 +67,7 @@ fxn dec <kescape> <esc> |>
     return esc ::
 <|::
 
-~ Lexer._skip: whitespace, ~~multi-line~~ and ~single-line~ comments.
+~ Skip whitespace, ~~multi-line~~ and ~single-line~ comments.
 fxn dec <kskip> <st> |>
     src = Aget(st, "src") ::
     denta Aget(st, "pos") < Slen(src) |>
@@ -104,7 +104,7 @@ fxn dec <kskip> <st> |>
     <|::
 <|::
 
-~ Lexer._read_string: consume the quotes, return the unescaped value.
+~ Consume the quotes, return the unescaped value.
 fxn dec <kreadstr> <st> |>
     src = Aget(st, "src") ::
     buf = "" ::
@@ -133,7 +133,7 @@ fxn dec <kreadstr> <st> |>
     fxn kerr <st, "Unterminated string literal"> ::
 <|::
 
-~ Lexer._read_number: digits plus at most one dot; returns the raw text.
+~ Digits plus at most one dot; returns the raw text.
 fxn dec <kreadnum> <st> |>
     src = Aget(st, "src") ::
     buf = "" ::
@@ -159,7 +159,7 @@ fxn dec <kreadnum> <st> |>
     return buf ::
 <|::
 
-~ Lexer._read_ident: [A-Za-z0-9_]+
+~ Identifier: [A-Za-z0-9_]+
 fxn dec <kreadident> <st> |>
     src = Aget(st, "src") ::
     buf = "" ::
@@ -182,7 +182,7 @@ fxn dec <khex2> <n> |>
     return d[n // 16] ++ d[n /// 16] ::
 <|::
 
-~ Python repr() for str: single quotes by default, double quotes when the
+~ Quoted form for str: single quotes by default, double quotes when the
 ~ value holds a ' but no ", escaping the active quote when it holds both.
 fxn dec <krepr> <s> |>
     quote = "'" ::
@@ -224,9 +224,9 @@ fxn dec <krepr> <s> |>
     return quote ++ out ++ quote ::
 <|::
 
-~ Python repr() for float, good for every value the corpus produces: %g is
+~ Printed form for float, good for every value the corpus produces: %g is
 ~ already shortest-round-trip here, it just needs a trailing ".0" when the
-~ fractional part was dropped (1 -> 1.0, like repr(1.0)).
+~ fractional part was dropped (1 -> 1.0).
 fxn dec <kfmtf> <f> |>
     r = S(f) ::
     if Sfind(r, ".") < 0 && Sfind(r, "e") < 0 && Sfind(r, "E") < 0 |>
@@ -235,8 +235,8 @@ fxn dec <kfmtf> <f> |>
     return r ::
 <|::
 
-~ Python repr() of a token's value, by token type: int -> str(int),
-~ float -> repr(float), EOF -> None, everything else -> repr(str).
+~ Printed form of a token's value, by token type: int -> plain digits,
+~ float -> the .0 form, EOF -> None, everything else -> the quoted form.
 ~ This is what turns a token dict back into the text `tokens` prints.
 fxn dec <kvalrepr> <t> |>
     tt = Aget(t, "type") ::
@@ -253,7 +253,7 @@ fxn dec <kvalrepr> <t> |>
     return fxn krepr <v> ::
 <|::
 
-~ Reproduce KatlansError._format + print(), then stop with exit status 1.
+~ The reference's error format, then stop with exit status 1.
 fxn dec <kerrat> <fname, line, col, msg> |>
     e = chr(27) ::
     body = "\n" ++ e ++ "[31m[Katlans Error]" ++ e ++ "[0m " ++ fname ++ " at line " ++ S(line) ++ ", col " ++ S(col) ++ ":\n  " ++ msg ++ "\n" ::
@@ -267,10 +267,10 @@ fxn dec <kerr> <st, msg> |>
 <|::
 
 ~ ---------------------------------------------------------------------------
-~  The tokenise loop (Lexer.tokenise), in the reference's exact operator
-~  order.  Each token lands in st's "toks" list as {type, value, line, col};
-~  nothing is printed, so an error mid-way emits exactly what the Python
-~  reference emits: no tokens at all.
+~  The tokenise loop, in the reference's exact operator order.  Each
+~  token lands in st's "toks" list as {type, value, line, col}; nothing
+~  is printed, so an error mid-way emits exactly what the reference
+~  emits: no tokens at all.
 ~ ---------------------------------------------------------------------------
 
 fxn dec <klex> <st, kw> |>

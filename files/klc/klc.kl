@@ -8,7 +8,7 @@
 ~  Nothing here re-implements the language: lex.kl lexes, parse.kl parses,
 ~  dump.kl dumps the AST, gen.kl emits C.  This file only reads arguments,
 ~  dispatches, and drives those modules exactly the way files/katlans.py
-~  drives its Python counterparts.
+~  drives them.
 ~
 ~  Reference: files/katlans.py (cmd_tokens, cmd_astdump, cmd_emit,
 ~  cmd_build, cmd_run, _read, main) and files/src/compiler.py (gcc argv)
@@ -20,15 +20,14 @@ use "gen.kl" ::
 
 ~ Must match KATLANS_VERSION in files/katlans.py: stage 4 of
 ~ files/bootstrap_check.py fails when the two drift apart.
-klc_version = "1.12" ::
+klc_version = "1.13" ::
 
 klc_usage = "usage: klc <tokens|astdump|emit|build|run|version> [options]\n       klc <tokens|astdump|emit|build|run> <file.kl> [--runtime <path>] [-o <out>]" ::
 
 ~ ---------------------------------------------------------------------------
 ~  files/katlans.py _read: existence check, .kl-extension warning, then the
 ~  source.  Returns { src, fname } so every branch drives the pipeline the
-~  same way the reference commands do.  Colours only on a tty, exactly like
-~  Python's _col().
+~  same way the reference commands do.  Colours only on a tty.
 ~ ---------------------------------------------------------------------------
 fxn dec <klc_read> <path> |>
     if !&fexists(path) |>
@@ -55,7 +54,7 @@ fxn dec <klc_read> <path> |>
 ~ ---------------------------------------------------------------------------
 ~  Runtime header for the emit/build/run branches, resolved like this:
 ~    1. --runtime <path>   (the same string stage 3 passes kgen, so the
-~                          #include line is byte-identical to Python's)
+~                          #include line is byte-identical to the reference's)
 ~    2. KATLANS_RUNTIME    (environment override)
 ~    3. discovery          (runtime/ or files/runtime/ from the cwd)
 ~  Resolved unconditionally: only those three branches read `rt`, and the
@@ -85,9 +84,9 @@ if Llen(args) > 0 |>
 ~ ---------------------------------------------------------------------------
 ~  Dispatcher.  Blocks (not functions) see the top-level variables, so each
 ~  branch body lives at block scope and may read kwmap/bmap/vmap/rt/kb*.
-~  Exit codes mirror argparse: no args -> usage + 0, unknown command or a
-~  missing file argument -> usage + 2 (argparse writes its own usage to
-~  stderr, which the bootstrap diffs exclude; only the code is compared).
+~  Exit codes mirror the reference CLI: no args -> usage + 0, unknown
+~  command or a missing file argument -> usage + 2.  Both sides print
+~  usage on stdout; the bootstrap compares only the codes.
 ~ ---------------------------------------------------------------------------
 if Llen(args) == 0 |>
     display klc_usage ::
@@ -139,8 +138,7 @@ elif cmd == "astdump" |>
     Aset(st, "angle_depth", 0) ::
     Aset(st, "kw", kwmap) ::
 
-    ~ Python builds line starts lazily as splitlines(keepends=True) offsets;
-    ~ recording the offset after every \n gives the same values (CRLF included).
+    ~ Line starts are the offset recorded after every \n (CRLF included).
     lt ls = 0 ::
     Lclear(ls) ::
     Ladd(ls, 0) ::
@@ -289,9 +287,9 @@ elif cmd == "build" |>
         display klc_usage ::
         exit(2) ::
     <|::
-    ~ Manual scan instead of argparse: skip option/value pairs, take the
-    ~ first positional as the file, reject a missing or doubled file the
-    ~ way argparse rejects it (usage + exit 2).
+    ~ Manual scan of the options: skip option/value pairs, take the
+    ~ first positional as the file, reject a missing or doubled file
+    ~ with usage + exit 2, the way the reference CLI does.
     file = "" ::
     nfile = 0 ::
     out = "" ::
@@ -326,8 +324,8 @@ elif cmd == "build" |>
     <|::
 
     ~ Default output name, exactly like cmd_build: basename with ".kl"
-    ~ swapped for ".exe" on Windows (Sremsuffix == str.replace for every
-    ~ single-suffix name; a double-.kl name would differ and none exist).
+    ~ swapped for ".exe" on Windows (Sremsuffix removes the final ".kl";
+    ~ a double-.kl name would differ and none exist).
     if out == "" |>
         out = Sremsuffix(fbase(file), ".kl") ::
         if Aget(ossys(), "os") == "Windows" |>
@@ -402,7 +400,7 @@ elif cmd == "build" |>
 
     csrc = fxn kjoin <Aget(g, "out"), "\n"> ::
 
-    ~ Temp .c file where Python uses NamedTemporaryFile(suffix=".c").
+    ~ Temp .c file with a unique name, in the system temp directory.
     tmpd = osget("TEMP") ::
     if type(tmpd) == "void" |>
         tmpd = "" ::
@@ -620,10 +618,10 @@ elif cmd == "run" |>
         exit(1) ::
     <|::
 
-    ~ Python inherits the child's stdout/stderr and exits with its code.
-    ~ There is no stderr builtin, so the child's stderr is forwarded to
-    ~ stdout here (documented klc limitation; the bootstrap smoke test
-    ~ uses a program that writes stdout only).
+    ~ The reference inherits the child's stdout/stderr and exits with
+    ~ its code.  There is no stderr builtin, so the child's stderr is
+    ~ forwarded to stdout here (documented klc limitation; the bootstrap
+    ~ smoke test uses a program that writes stdout only).
     child = osrun("\"" ++ bin ++ "\"") ::
     fdel(bin) ::
 

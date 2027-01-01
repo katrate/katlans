@@ -2,7 +2,7 @@
 ~ Demonstrates: colors, gradients, shadows, rounded rects,
 ~ styled text, flexbox layout, grid layout, and animations
 ~ 
-~ Run: python files/katlans.py run files/test_design.kl
+~ Run: katlans run files/test_design.kl
 
 display "=== Katlans Design Module Demo ==="::
 

@@ -49,8 +49,8 @@ ad vmap =
     { "visframe_gray", 1 }; { "visframe_resize", 1 }; { "visframe_rgb", 1 }; { "visframe_rotate", 1 }; { "visframe_show", 1 }; { "visframe_threshold", 1 }; { "visrec_frame", 1 }; { "visrec_start", 1 }; { "visrec_stop", 1 }; { "vissave", 1 }; { "visshot", 1 }; { "visvid_close", 1 }; { "visvid_close_writer", 1 }; { "visvid_seek", 1 }; { "visvid_write", 1 } ::
 
 ~ ----------------------- output lines ------------------------------
-~ Python joins self._lines with "\n" and print() adds the final newline;
-~ we accumulate the lines in a list and kjoin them, then display.
+~ The emitted lines accumulate in a list and are joined with "\n" before
+~ a single display -- byte-identical to printing the joined text.
 
 fxn dec <kgpad> <ind> |>
     out = "" ::
@@ -62,19 +62,19 @@ fxn dec <kgpad> <ind> |>
     return out ::
 <|::
 
-~ Python _emit: indent + line.
+~ Append an indented line.
 fxn dec <keline> <g, s> |>
     Ladd(Aget(g, "out"), fxn kgpad <Aget(g, "indent")> ++ s) ::
 <|::
 
-~ Python _emit_raw: line verbatim.
+~ Append a line verbatim (no indent).
 fxn dec <kgen_raw> <g, s> |>
     Ladd(Aget(g, "out"), s) ::
 <|::
 
 ~ ----------------------- string helpers ----------------------------
 
-~ Python str.replace chain used by CodeGen._testcheck_call.
+~ Replace-all helper (used by kgen_testcheck).
 ~ Scans forward past each inserted replacement so a `new` that contains
 ~ `old` (e.g. "\"" -> "\\\"") cannot loop forever.
 fxn dec <krep> <s, old, new> |>
@@ -99,7 +99,7 @@ fxn dec <krep> <s, old, new> |>
     return out ::
 <|::
 
-~ Python ", ".join(...)
+~ Join a list of strings with a separator.
 fxn dec <kjoin> <lst, sep> |>
     out = "" ::
     i = 0 ::
@@ -115,7 +115,7 @@ fxn dec <kjoin> <lst, sep> |>
 <|::
 
 ~ ----------------------- scope bookkeeping --------------------------
-~ declared = stack of name-lists (Python: list of sets).
+~ declared = stack of name-lists, innermost last.
 
 fxn dec <kscope_push> <g> |>
     lt sc = 0 ::
@@ -133,7 +133,7 @@ fxn dec <kdeclare> <g, name> |>
     Ladd(Lget(d, Llen(d) - 1), name) ::
 <|::
 
-~ Python CodeGen._is_declared: innermost scope first.
+~ Is the name declared?  Innermost scope first.
 fxn dec <kdeclared> <g, name> |>
     d = Aget(g, "declared") ::
     i = Llen(d) - 1 ::
@@ -146,7 +146,7 @@ fxn dec <kdeclared> <g, name> |>
     return 0 ::
 <|::
 
-~ Python CodeGen._is_known_name.
+~ Is the name known: declared, a function, a class, or a constant?
 fxn dec <kis_known> <g, name> |>
     if name == "self" &+ name == "PI" &+ name == "E" |>
         return 1 ::
@@ -164,7 +164,7 @@ fxn dec <kis_known> <g, name> |>
 <|::
 
 ~ ----------------------- errors -------------------------------------
-~ Python CodeGen._error -> CodeGenError(msg, line, col, filename).
+~ Report a codegen error at the node's position: (msg, line, col, file).
 
 fxn dec <kgen_error> <g, msg, node> |>
     ln = 0 ::
@@ -177,7 +177,7 @@ fxn dec <kgen_error> <g, msg, node> |>
 <|::
 
 ~ ----------------------- C string literal body ---------------------
-~ Python CodeGen._c_string.
+~ Escape a string body for a C string literal.
 
 fxn dec <koct3> <v> |>
     d = "01234567" ::
@@ -242,8 +242,8 @@ fxn dec <kisabs> <p> |>
 <|::
 
 ~ ----------------------- expression codegen -------------------------
-~ Python CodeGen._gen_expr and friends.  Dispatch order matters: it is
-~ the reference's order, so error cases land identically.
+~ kgen_expr and friends.  Dispatch order matters: it is the reference's
+~ order, so error cases land identically.
 
 fxn dec <kgen_binop> <g, node> |>
     l = fxn kgen_expr <g, Aget(node, "left")> ::
@@ -304,8 +304,8 @@ fxn dec <kgen_binop> <g, node> |>
     return "" ::
 <|::
 
-~ Python CodeGen._gen_method_call -- obj and args are generated twice
-~ (once by _gen_func_call, once here), exactly like the reference.
+~ Method call: obj and args are generated twice (once by kgen_call,
+~ once here), exactly like the reference.
 fxn dec <kgen_method> <g, node> |>
     ob = Aget(node, "obj") ::
     obj = fxn kgen_expr <g, ob> ::
@@ -349,7 +349,7 @@ fxn dec <kgen_call> <g, node> |>
     return "kf_" ++ Aget(node, "name") ++ "(" ++ as_ ++ ")" ::
 <|::
 
-~ Python CodeGen._testcheck_call.
+~ testcheck call: escape the text for a C string literal.
 fxn dec <kgen_testcheck> <g, node> |>
     lt args = 0 ::
     Lclear(args) ::
@@ -372,8 +372,8 @@ fxn dec <kgen_testcheck> <g, node> |>
     return "k_testcheck(" ++ as_ ++ ", \"" ++ esc ++ "\")" ::
 <|::
 
-~ Python CodeGen._gen_builtin (stmt=1 mirrors the statement branch of
-~ _gen_stmt, which never wraps void built-ins in the comma expression).
+~ Builtin call (stmt=1 mirrors the statement branch of kgen_stmt,
+~ which never wraps void built-ins in the comma expression).
 fxn dec <kgen_builtin> <g, node, stmt> |>
     fn = Aget(node, "func") ::
     if fn == "testcheck" |>
@@ -409,7 +409,7 @@ fxn dec <kgen_builtin> <g, node, stmt> |>
     return "" ::
 <|::
 
-~ Python CodeGen._gen_inline_dict.
+~ Inline dict literal as a comma expression.
 fxn dec <kgen_idict> <g, node> |>
     lt parts = 0 ::
     Lclear(parts) ::
@@ -432,7 +432,7 @@ fxn dec <kgen_idict> <g, node> |>
     return "({ KVal* _tmp_d = kv_dict(); " ++ fxn kjoin <parts, "; "> ++ "; _tmp_d; })" ::
 <|::
 
-~ Python CodeGen._gen_inline_list (tuples reuse it).
+~ Inline list literal as a comma expression (tuples reuse it).
 fxn dec <kgen_ilist> <g, node> |>
     lt parts = 0 ::
     Lclear(parts) ::
@@ -445,7 +445,7 @@ fxn dec <kgen_ilist> <g, node> |>
     return "(({KVal* _tmp_l = kv_list(); " ++ fxn kjoin <parts, "; "> ++ "; _tmp_l;}))" ::
 <|::
 
-~ Python CodeGen._gen_template_string.
+~ Template string: concat the parts.
 fxn dec <kgen_template> <g, node> |>
     pa = Aget(node, "parts") ::
     n = Llen(pa) ::
@@ -556,7 +556,7 @@ fxn dec <kgen_expr> <g, node> |>
 <|::
 
 ~ ----------------------- statement codegen --------------------------
-~ Python CodeGen._gen_stmt and friends; dispatch order is the reference's.
+~ kgen_stmt and friends; dispatch order is the reference's.
 
 fxn dec <kgen_block> <g, body> |>
     fxn kscope_push <g> ::
@@ -915,8 +915,8 @@ fxn dec <kgen_func_decl> <g, node> |>
     fxn kgen_raw <g, ""> ::
 <|::
 
-~ Python CodeGen._gen_stmt_cls: self.x = y inside an init body becomes a
-~ kdict_set on the constructor's self variable.
+~ self.x = y inside an init body becomes a kdict_set on the
+~ constructor's self variable.
 fxn dec <kgen_stmt_cls> <g, node, self_var> |>
     if type(node) =\ "void" && Aget(node, "kind") == "Assignment" |>
         tgt = Aget(node, "target") ::
@@ -1052,7 +1052,7 @@ fxn dec <kcollect_funcs> <g, body> |>
     <|::
 <|::
 
-~ Python CodeGen._collect_names: top-level class names only.
+~ Collect the top-level class names only.
 fxn dec <kcollect_names> <g, body> |>
     i = 0 ::
     n = Llen(body) ::
@@ -1108,8 +1108,8 @@ fxn dec <kemit_classes> <g, body> |>
 <|::
 
 ~ ----------------------- use statements -----------------------------
-~ Python CodeGen._gen_use_prepare: resolve, dedupe, read, parse, and
-~ store the included file's body on the node before collection runs.
+~ Prepare a use statement: resolve, dedupe, read, parse, and store the
+~ included file's body on the node before collection runs.
 
 fxn dec <kgen_use_prepare> <g, node> |>
     if Llen(Aget(node, "body")) > 0 |>
@@ -1170,7 +1170,7 @@ fxn dec <kgen_use_prepare> <g, node> |>
     <|::
 <|::
 
-~ Python CodeGen._gen_use: emit the included file's non-decl statements.
+~ Emit the included file's non-decl statements.
 fxn dec <kgen_use> <g, node> |>
     bd = Aget(node, "body") ::
     if Llen(bd) == 0 |>
@@ -1195,7 +1195,7 @@ fxn dec <kgen_use> <g, node> |>
 <|::
 
 ~ ----------------------- program ------------------------------------
-~ Python CodeGen.generate.
+~ Emit the whole program: header, forward declarations, then the body.
 
 fxn dec <kgen_program> <g, prog> |>
     fxn kgen_raw <g, "#include \"" ++ Aget(g, "runtime") ++ "\""> ::

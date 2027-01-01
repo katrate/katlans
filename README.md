@@ -1,7 +1,7 @@
 # Katlans Programming Language
 
 > **Author:** katrate (github.com/katrate)
-> **Version:** 1.12
+> **Version:** 1.13
 > **Extension:** `.kl`
 > **Pipeline:** `.kl` → Lexer → Parser → AST → CodeGen → C → `gcc` → Binary
 
@@ -14,8 +14,12 @@ Katlans is a **compiled programming language** that transpiles to C. Write `.kl`
 ```bash
 # From source (Python 3.10+ required)
 python files/katlans.py emit hello.kl      # See generated C
-python files/katlans.py test                # Run all tests
-python files/katlans.py run hello.kl        # Compile + run (needs gcc)
+python files/katlans.py test               # Run all tests
+python files/katlans.py run hello.kl       # Compile + run (needs gcc)
+
+# Same commands through the wrapper scripts
+./katlans.sh run hello.kl                  # POSIX
+katlans.bat run hello.kl                   # Windows
 
 # Or use the standalone .exe (no Python needed)
 katlans.exe run hello.kl
@@ -49,7 +53,7 @@ katlans.exe update                          # Self-update from GitHub
 katlans/
 ├── .github/workflows/build.yml     # CI/CD: test → build .exe → release
 ├── files/
-│   ├── katlans.py                   # CLI entry point (argparse, all commands)
+│   ├── katlans.py                   # CLI entry point (hand-rolled dispatcher, all commands)
 │   ├── test_runner.py              # Test suite runner
 │   ├── src/                        # Compiler source (7 files)
 │   │   ├── __init__.py             # Package exports
@@ -312,6 +316,18 @@ struct KVal {
 
 ## 6. CLI Commands
 
+`katlans` prints its own usage (no argparse boilerplate):
+
+```
+usage: katlans <command> [options]
+
+commands:
+  run       Compile and run a .kl file
+  build     Compile a .kl file to a binary
+  emit      Print generated C code
+  ...
+```
+
 | Command | Description |
 |---------|-------------|
 | `katlans run hello.kl` | Compile .kl → C → binary → execute |
@@ -323,6 +339,8 @@ struct KVal {
 | `katlans test --emit` | Structural check only (no C compiler needed) |
 | `katlans tokens hello.kl` | Debug: print token stream |
 | `katlans ast hello.kl` | Debug: print AST |
+| `katlans astdump hello.kl` | Debug: print canonical AST dump |
+| `katlans version` | Print the version |
 | `katlans setup` | One-time setup (check Python, download compiler, add to PATH) |
 | `katlans update` | Self-update from GitHub releases |
 
@@ -469,7 +487,7 @@ their message instead and return a default value.
   `astdump`, `emit` — against the reference over the corpus and every
   generated case (including a missing path and a non-`.kl` warning
   case). It also enforces that `klc_version` matches `KATLANS_VERSION`,
-  that the dispatcher's exit codes match argparse's, and smoke-tests
+  that the dispatcher's exit codes match the reference's, and smoke-tests
   `klc build` / `klc run` — including the binary `klc` builds — against
   `katlans.py` on `hello.kl`.
 

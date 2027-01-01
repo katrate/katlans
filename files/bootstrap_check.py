@@ -36,7 +36,7 @@ Stage 4 (self-hosted compiler, runs once files/klc/klc.kl exists):
     codegen-error cases, a missing path, and a non-.kl warning case --
     byte for byte, exit code for exit code.  Also enforces that
     klc_version in klc.kl matches KATLANS_VERSION, that the dispatcher's
-    exit codes match argparse's (0 for no arguments, 2 for an unknown
+    exit codes match the reference's (0 for no arguments, 2 for an unknown
     command or a missing file), and smoke-tests `klc build` / `klc run`
     -- including the binary klc builds -- against the reference on
     hello.kl.
@@ -514,9 +514,9 @@ def stage4_klc(files):
               f"(exit {r.returncode})")
         mismatched.append("version")
 
-    # Dispatcher exit codes mirror argparse: 0 for no arguments, 2 for an
-    # unknown command or a missing file argument.  argparse writes its
-    # usage to stderr, so only the codes are comparable.
+    # Dispatcher exit codes mirror the reference CLI: 0 for no arguments,
+    # 2 for an unknown command or a missing file argument.  Only the
+    # codes are comparable (the usage wording differs by design).
     usage_checks = [([klc], 0), ([klc, "bogus"], 2), ([klc, "tokens"], 2),
                     ([klc, "astdump"], 2), ([klc, "emit"], 2),
                     ([klc, "build"], 2), ([klc, "run"], 2)]

@@ -13,8 +13,8 @@
 use "lex.kl" ::
 
 ~ ---------------------------------------------------------------------------
-~  Token helpers.  Python's _cur/_peek/_advance, over the toks list; the
-~  EOF fallback (line 0, col 0) matches Token(EOF, None, 0, 0).
+~  Token helpers: current / next over the toks list; the EOF fallback
+~  (line 0, col 0) matches Token(EOF, None, 0, 0).
 ~  NOTE: parser-side consume/peek are ktake/knxt -- lex.kl already owns
 ~  kadv/kpeek (character stepping inside the source string).
 ~ ---------------------------------------------------------------------------
@@ -52,13 +52,13 @@ fxn dec <kcheck> <st, t> |>
     return Aget(tok, "type") == t ::
 <|::
 
-~ Parser._error: report at the current token.
+~ Report a parse error at the current token.
 fxn dec <kerror> <st, msg> |>
     tok = fxn kcur <st> ::
     fxn kerrat <Aget(st, "fname"), Aget(tok, "line"), Aget(tok, "col"), msg> ::
 <|::
 
-~ Parser._expect: consume `t`, or reproduce ParseError's message exactly.
+~ Consume `t`, or reproduce the reference's error message exactly.
 fxn dec <kexpect> <st, t, msg> |>
     tok = fxn kcur <st> ::
     if !&Aget(tok, "type") == t |>
@@ -90,7 +90,7 @@ fxn dec <knodefromtok> <kind, tok> |>
 <|::
 
 ~ ---------------------------------------------------------------------------
-~  Small string helpers (Python str.find-from / slicing / strip).
+~  Small string helpers: find-from, slicing, strip.
 ~ ---------------------------------------------------------------------------
 
 fxn dec <kfindfrom> <s, ch, start> |>
@@ -105,7 +105,7 @@ fxn dec <kfindfrom> <s, ch, start> |>
     return -1 ::
 <|::
 
-~ s[a:b], clamped, like Python.
+~ s[a:b], clamped at both ends.
 fxn dec <ksl> <s, a, b> |>
     n = Slen(s) ::
     if b < n |>
@@ -120,7 +120,7 @@ fxn dec <ksl> <s, a, b> |>
     return out ::
 <|::
 
-~ Python str.isspace() for the characters that can appear in .kl sources.
+~ Whitespace test for the characters that can appear in .kl sources.
 fxn dec <kisws> <c> |>
     return c == " " &+ c == "\t" &+ c == "\n" &+ c == "\r" &+ c == chr(11) &+ c == chr(12) &+ c == chr(28) &+ c == chr(29) &+ c == chr(30) &+ c == chr(31) &+ c == chr(133) &+ c == chr(160) ::
 <|::
@@ -148,7 +148,7 @@ fxn dec <kstrip> <s> |>
     return fxn ksl <s, a, b> ::
 <|::
 
-~ Parser._char_offset: map a 1-based (line, col) to an offset into st's
+~ Map a 1-based (line, col) to an offset into st's
 ~ "source".  line_starts holds the offset of each line start (built in the
 ~ driver), so this is just an indexed lookup plus the column adjustment.
 fxn dec <kcharoff> <st, line, col> |>
@@ -171,7 +171,7 @@ fxn dec <kcharoff> <st, line, col> |>
     return Lget(ls, li) + c ::
 <|::
 
-~ Parser._slice_source: raw source text from start_tok up to (but not
+~ Raw source text from start_tok up to (but not
 ~ including) end_tok — end_tok is the exclusive boundary, which is what
 ~ keeps quoted strings intact.  Returns "" when either offset is unusable.
 fxn dec <kslice2> <st, ta, tb> |>
@@ -274,7 +274,7 @@ fxn dec <kdictlit> <st> |>
 <|::
 
 ~ {key, val} -- a bare IDENT before the comma is a string key.  Returns the
-~ pair as a two-element list, which dumps exactly like Python's tuple.
+~ pair as a two-element list, which the dump prints as (key, val).
 fxn dec <kdictpair> <st> |>
     fxn kexpect <st, "LBRACE", "expected '{'"> ::
     lt pair = 0 ::
@@ -296,7 +296,7 @@ fxn dec <kdictpair> <st> |>
 <|::
 
 ~ Template string: "Hi {name}!" -- lex and parse each {expr} in isolation,
-~ exactly like Parser._parse_template_string (sub-positions restart at 1:1).
+~ sub-positions restarting at 1:1, exactly like the reference.
 fxn dec <ktemplate> <st, value, line, col> |>
     lt parts = 0 ::
     Lclear(parts) ::
@@ -364,7 +364,7 @@ fxn dec <kblock> <st> |>
             halt ::
         <|::
         elif fxn kcheck <st, "DCOLON"> |>
-            ~ stray :: -- Parser._parse_stmt swallows it
+            ~ stray :: -- the reference parser swallows it
             fxn ktake <st> ::
         <|::
         else |>
@@ -1180,7 +1180,7 @@ fxn dec <kprimary> <st> |>
 <|::
 
 ~ ---------------------------------------------------------------------------
-~  Program: Parser.parse().
+~  Program: the entry point of the parse.
 ~ ---------------------------------------------------------------------------
 
 fxn dec <kparse> <st> |>
