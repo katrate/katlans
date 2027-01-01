@@ -1,0 +1,1272 @@
+~ ---------------------------------------------------------------------------
+~  gen.kl -- the C code generator, written in Katlans (shared module).
+~
+~  kgen.kl (the stage-3 driver) and klc.kl (the unified CLI) both `use`
+~  this file.  It turns a parsed AST into the C that
+~  `python files/katlans.py emit <file>` produces, byte for byte.
+~
+~  It also owns the generated builtin maps (bmap/vmap): top-level globals
+~  are not visible inside functions, so the driver hands them to
+~  kgen_program through the `g` dict.
+~
+~  Reference: files/src/codegen.py (CodeGen.generate and friends)
+~ ---------------------------------------------------------------------------
+use "parse.kl" ::
+
+~ Built-in name -> C runtime call (generated from codegen.py BUILTIN_MAP).
+ad bmap =
+    { "Aclear", "k_Aclear" }; { "Acopy", "k_Acopy" }; { "Adrop", "k_Adrop" }; { "Aget", "k_Aget" }; { "Ahas", "k_Ahas" }; { "Aitems", "k_Aitems" }; { "Akeys", "k_Akeys" }; { "Alen", "k_Alen" }; { "Aset", "k_Aset" }; { "Avals", "k_Avals" }; { "E", "K_E" }; { "F", "k_F" }; { "I", "k_I" }; { "Ladd", "k_Ladd" }; { "Lclear", "k_Lclear" }; { "Lcopy", "k_Lcopy" }; { "Lcount", "k_Lcount" }; { "Ldrop", "k_Ldrop" }; { "Lextend", "k_Lextend" }; { "Lflip", "k_Lflip" }; { "Lget", "k_Lget" }; { "Lhas", "k_Lhas" }; { "Lindex", "k_Lindex" }; { "Linsert", "k_Linsert" }; { "Llen", "k_Llen" };
+    { "Lmax", "k_Lmax" }; { "Lmin", "k_Lmin" }; { "Lpop", "k_Lpop" }; { "Lreversed", "k_Lreversed" }; { "Lslice", "k_Lslice" }; { "Lsort", "k_Lsort" }; { "Lsorted", "k_Lsorted" }; { "Lsum", "k_sum" }; { "Lunique", "k_Lunique" }; { "PI", "K_PI" }; { "S", "k_S" }; { "Sback", "k_Sback" }; { "Scap", "k_Scap" }; { "Scapfirst", "k_Scapfirst" }; { "Scasefold", "k_Scasefold" }; { "Schop", "k_Schop" }; { "Schoplines", "k_Schoplines" }; { "Scount", "k_Scount" }; { "Sfind", "k_Sfind" }; { "Sfront", "k_Sfront" }; { "Sindex", "k_Sindex" }; { "Sisalnum", "k_Sisalnum" }; { "Sisalpha", "k_Sisalpha" }; { "Sisascii", "k_Sisascii" }; { "Sisdigit", "k_Sisdigit" };
+    { "Sislower", "k_Sislower" }; { "Sisspace", "k_Sisspace" }; { "Sistitle", "k_Sistitle" }; { "Sisupper", "k_Sisupper" }; { "Sjoin", "k_Sjoin" }; { "Slen", "k_Slen" }; { "Slow", "k_Slow" }; { "Snip", "k_Snip" }; { "Speeks", "k_Speeks" }; { "Srchop", "k_Srchop" }; { "Sremprefix", "k_Sremprefix" }; { "Sremsuffix", "k_Sremsuffix" }; { "Srfind", "k_Srfind" }; { "Srindex", "k_Srindex" }; { "Sswap", "k_Sswap" }; { "Sswapcase", "k_Sswapcase" }; { "Stitle", "k_Stitle" }; { "Szfill", "k_Szfill" }; { "Zcount", "k_Zcount" }; { "Zhas", "k_Zhas" }; { "Zindex", "k_Zindex" }; { "Zlen", "k_Zlen" }; { "Zmax", "k_Zmax" }; { "Zmin", "k_Zmin" }; { "Zsum", "k_Zsum" };
+    { "abs", "k_abs" }; { "all", "k_all" }; { "any", "k_any" }; { "arccos", "k_acos" }; { "arcsin", "k_asin" }; { "arctan", "k_atan" }; { "bin", "k_bin" }; { "ceil", "k_ceil" }; { "chr", "k_chr" }; { "cliargs", "k_cliargs" }; { "cliblue", "k_cliblue" }; { "clibold", "k_clibold" }; { "clicyan", "k_clicyan" }; { "clidim", "k_clidim" }; { "cliflag", "k_cliflag" }; { "cligreen", "k_cligreen" }; { "climagenta", "k_climagenta" }; { "climenu", "k_climenu" }; { "cliopt", "k_cliopt" }; { "clipbdone", "k_clipbdone" }; { "clipbset", "k_clipbset" }; { "cliprogress", "k_cliprogress" }; { "clired", "k_clired" }; { "cliunder", "k_cliunder" }; { "cliyellow", "k_cliyellow" };
+    { "cos", "k_cos" }; { "crb64dec", "k_crb64dec" }; { "crb64enc", "k_crb64enc" }; { "crcomp", "k_crcomp" }; { "crdec", "k_crdec" }; { "crenc", "k_crenc" }; { "crhash", "k_crhash" }; { "crmd5", "k_crmd5" }; { "crsha", "k_crsha" }; { "crtoken", "k_crtoken" }; { "cruuid", "k_cruuid" }; { "csvheads", "k_csvheads" }; { "csvparse", "k_csvparse" }; { "csvread", "k_csvread" }; { "csvwrite", "k_csvwrite" }; { "cxabort", "k_cxabort" }; { "cxacquire", "k_cxacquire" }; { "cxatom", "k_cxatom" }; { "cxcancel", "k_cxcancel" }; { "cxchan", "k_cxchan" }; { "cxdec", "k_cxdec" }; { "cxfuture", "k_cxfuture" }; { "cxinc", "k_cxinc" }; { "cxlock", "k_cxlock" }; { "cxpool", "k_cxpool" };
+    { "cxpop", "k_cxpop" }; { "cxpush", "k_cxpush" }; { "cxqueue", "k_cxqueue" }; { "cxrecv", "k_cxrecv" }; { "cxrelease", "k_cxrelease" }; { "cxresolve", "k_cxresolve" }; { "cxretry", "k_cxretry" }; { "cxsem", "k_cxsem" }; { "cxsend", "k_cxsend" }; { "cxsubmit", "k_cxsubmit" }; { "cxtimeout", "k_cxtimeout" }; { "cxwait", "k_cxwait_secs" }; { "divmod", "k_divmod" }; { "dqdpopl", "k_dqdpopl" }; { "dqdpopr", "k_dqdpopr" }; { "dqdpushl", "k_dqdpushl" }; { "dqdpushr", "k_dqdpushr" }; { "ds_apply_style", "k_ds_apply_style" }; { "ds_bind", "k_ds_bind" }; { "ds_box_model", "k_ds_box_model" }; { "ds_color", "k_ds_color" }; { "ds_color_hex", "k_ds_color_hex" }; { "ds_color_rgb", "k_ds_color_rgb" }; { "ds_draw_rect", "k_ds_draw_rect" }; { "ds_draw_roundrect", "k_ds_draw_roundrect" };
+    { "ds_fill_rect", "k_ds_fill_rect" }; { "ds_gradient", "k_ds_gradient" }; { "ds_layout_flex", "k_ds_layout_flex" }; { "ds_layout_grid", "k_ds_layout_grid" }; { "ds_parse_css", "k_ds_parse_css" }; { "ds_parse_styles", "k_ds_parse_styles" }; { "ds_render_box", "k_ds_render_box" }; { "ds_screen_size", "k_ds_screen_size" }; { "ds_shadow", "k_ds_shadow" }; { "ds_size", "k_ds_size" }; { "ds_text", "k_ds_text" }; { "ds_text_bold", "k_ds_text_bold" }; { "ds_text_measure", "k_ds_text_measure" }; { "dsadd", "k_dsadd" }; { "dsdeque", "k_dsdeque" }; { "dsdequeue", "k_dsdequeue" }; { "dsdiff", "k_dsdiff" }; { "dsenqueue", "k_dsenqueue" }; { "dsgedge", "k_dsgedge" }; { "dsgnbr", "k_dsgnbr" }; { "dsgpath", "k_dsgpath" }; { "dsgraph", "k_dsgraph" }; { "dshas", "k_dshas" }; { "dsheap", "k_dsheap" }; { "dshpop", "k_dshpop" };
+    { "dshpush", "k_dshpush" }; { "dsinter", "k_dsinter" }; { "dsll", "k_dsll" }; { "dsllget", "k_dsllget" }; { "dsllpop", "k_dsllpop" }; { "dsllpush", "k_dsllpush" }; { "dsmat", "k_dsmat" }; { "dsmatget", "k_dsmatget" }; { "dsmatmul", "k_dsmatmul" }; { "dsmatprint", "k_dsmatprint" }; { "dsmatset", "k_dsmatset" }; { "dsmattrans", "k_dsmattrans" }; { "dspeek", "k_dspeek" }; { "dspop", "k_dspop" }; { "dspush", "k_dspush" }; { "dsqueue", "k_dsqueue" }; { "dsrem", "k_dsrem" }; { "dsset", "k_dsset" }; { "dssize", "k_dssize" }; { "dsstack", "k_dsstack" }; { "dstadd", "k_dstadd" }; { "dstchildren", "k_dstchildren" }; { "dstparent", "k_dstparent" }; { "dstree", "k_dstree" }; { "dsunion", "k_dsunion" };
+    { "dtadd", "k_dtadd" }; { "dtafter", "k_dtafter" }; { "dtbefore", "k_dtbefore" }; { "dtconv", "k_dtconv" }; { "dtdate", "k_dtdate" }; { "dtdiff", "k_dtdiff" }; { "dtequal", "k_dtequal" }; { "dtformat", "k_dtformat" }; { "dtfromstamp", "k_dtfromstamp" }; { "dtleap", "k_dtleap" }; { "dtnow", "k_dtnow" }; { "dtparse", "k_dtparse" }; { "dtstamp", "k_dtstamp" }; { "dtsub", "k_dtsub" }; { "dttime", "k_dttime" }; { "dtwait", "k_dtwait" }; { "dtzone", "k_dtzone" }; { "enumerate", "k_ltenum" }; { "exit", "k_exit" }; { "exp", "k_exp" }; { "fact", "k_fact" }; { "fadd", "k_fadd" }; { "fbase", "k_fbase" }; { "fcopy", "k_fcopy" }; { "fdel", "k_fdel" };
+    { "fdir", "k_fdir" }; { "fexists", "k_fexists" }; { "fext", "k_fext" }; { "finback_buy", "k_finback_buy" }; { "finback_cash", "k_finback_cash" }; { "finback_commission", "k_finback_commission" }; { "finback_create", "k_finback_create" }; { "finback_run", "k_finback_run" }; { "finback_sell", "k_finback_sell" }; { "finchart_candle", "k_finchart_candle" }; { "finchart_compare", "k_finchart_compare" }; { "finchart_line", "k_finchart_line" }; { "finchart_portfolio", "k_finchart_portfolio" }; { "finchart_save", "k_finchart_save" }; { "finchart_show", "k_finchart_show" }; { "fincrypto_top", "k_fincrypto_top" }; { "finforex", "k_finforex" }; { "finhist", "k_finhist" }; { "finind_atr", "k_finind_atr" }; { "finind_bollinger", "k_finind_bollinger" }; { "finind_ema", "k_finind_ema" }; { "finind_macd", "k_finind_macd" }; { "finind_obv", "k_finind_obv" }; { "finind_rsi", "k_finind_rsi" }; { "finind_sma", "k_finind_sma" };
+    { "finind_vwap", "k_finind_vwap" }; { "fininfo", "k_fininfo" }; { "finmarket_overview", "k_finmarket_overview" }; { "finpat_doji", "k_finpat_doji" }; { "finpat_hammer", "k_finpat_hammer" }; { "finport_add", "k_finport_add" }; { "finport_cost", "k_finport_cost" }; { "finport_create", "k_finport_create" }; { "finport_load", "k_finport_load" }; { "finport_pnl", "k_finport_pnl" }; { "finport_pnl_pct", "k_finport_pnl_pct" }; { "finport_save", "k_finport_save" }; { "finport_value", "k_finport_value" }; { "finprice", "k_finprice" }; { "finticker", "k_finticker" }; { "fisdir", "k_fisdir" }; { "fisfile", "k_fisfile" }; { "fjoin", "k_fjoin" }; { "flist", "k_flist" }; { "floor", "k_floor" }; { "fmkdir", "k_fmkdir" }; { "fread", "k_fread" }; { "freadlines", "k_freadlines" }; { "frename", "k_frename" }; { "frmdir", "k_frmdir" };
+    { "fsize", "k_fsize" }; { "fwrite", "k_fwrite" }; { "fwritelines", "k_fwritelines" }; { "gcd", "k_gcd" }; { "gm_event_post", "k_gm_event_post" }; { "gm_events", "k_gm_events" }; { "gm_init", "k_gm_init" }; { "gm_quit", "k_gm_quit" }; { "gm_running", "k_gm_running" }; { "gm_stop", "k_gm_stop" }; { "gmcam", "k_gmcam" }; { "gmcam_follow", "k_gmcam_follow" }; { "gmcam_pos", "k_gmcam_pos" }; { "gmcam_zoom", "k_gmcam_zoom" }; { "gmclock", "k_gmclock" }; { "gmclock_tick", "k_gmclock_tick" }; { "gmcol_circle", "k_gmcol_circle" }; { "gmcol_dist", "k_gmcol_dist" }; { "gmcol_group", "k_gmcol_group" }; { "gmcol_rect", "k_gmcol_rect" }; { "gmcol_rect_point", "k_gmcol_rect_point" }; { "gmdraw_circle", "k_gmdraw_circle" }; { "gmdraw_line", "k_gmdraw_line" }; { "gmdraw_point", "k_gmdraw_point" }; { "gmdraw_rect", "k_gmdraw_rect" };
+    { "gmdraw_text", "k_gmdraw_text" }; { "gmfont", "k_gmfont" }; { "gmfont_render", "k_gmfont_render" }; { "gmgroup", "k_gmgroup" }; { "gmgroup_add", "k_gmgroup_add" }; { "gmgroup_clear", "k_gmgroup_clear" }; { "gmgroup_count", "k_gmgroup_count" }; { "gmgroup_draw", "k_gmgroup_draw" }; { "gmgroup_remove", "k_gmgroup_remove" }; { "gmgroup_update", "k_gmgroup_update" }; { "gminput_key_pressed", "k_gminput_key_pressed" }; { "gminput_mouse_pos", "k_gminput_mouse_pos" }; { "gmmusic_play", "k_gmmusic_play" }; { "gmmusic_stop", "k_gmmusic_stop" }; { "gmsound", "k_gmsound" }; { "gmsound_play", "k_gmsound_play" }; { "gmsound_stop", "k_gmsound_stop" }; { "gmsound_vol", "k_gmsound_vol" }; { "gmsp_accel", "k_gmsp_accel" }; { "gmsp_draw", "k_gmsp_draw" }; { "gmsp_kill", "k_gmsp_kill" }; { "gmsp_move", "k_gmsp_move" }; { "gmsp_moveto", "k_gmsp_moveto" }; { "gmsp_pos", "k_gmsp_pos" }; { "gmsp_rect", "k_gmsp_rect" };
+    { "gmsp_update", "k_gmsp_update" }; { "gmsp_vel", "k_gmsp_vel" }; { "gmsp_visible", "k_gmsp_visible" }; { "gmsp_x", "k_gmsp_x" }; { "gmsp_y", "k_gmsp_y" }; { "gmsprite", "k_gmsprite" }; { "gmstate_exists", "k_gmstate_exists" }; { "gmstate_load", "k_gmstate_load" }; { "gmstate_save", "k_gmstate_save" }; { "gmtext_draw", "k_gmtext_draw" }; { "gmwin", "k_gmwin" }; { "gmwin_caption", "k_gmwin_caption" }; { "gmwin_clear", "k_gmwin_clear" }; { "gmwin_flip", "k_gmwin_flip" }; { "gmwin_fps", "k_gmwin_fps" }; { "gmwin_hdc", "k_gmwin_hdc" }; { "gmwin_size", "k_gmwin_size" }; { "hex", "k_hex" }; { "istty", "k_istty" }; { "jsparse", "k_jsparse" }; { "jsread", "k_jsread" }; { "jsstring", "k_jsstring" }; { "jswrite", "k_jswrite" }; { "lcm", "k_lcm" }; { "len", "k_len" };
+    { "ln", "k_ln" }; { "log", "k_log" }; { "max", "k_max2" }; { "min", "k_min2" }; { "ml_gpu_available", "k_ml_gpu_available" }; { "mlloss_bce", "k_mlloss_bce" }; { "mlloss_crossentropy", "k_mlloss_crossentropy" }; { "mlloss_mae", "k_mlloss_mae" }; { "mlloss_mse", "k_mlloss_mse" }; { "mlmetric_accuracy", "k_mlmetric_accuracy" }; { "mlmetric_r2", "k_mlmetric_r2" }; { "mlmodel_add_linear", "k_mlmodel_add_linear" }; { "mlmodel_add_relu", "k_mlmodel_add_relu" }; { "mlmodel_add_sigmoid", "k_mlmodel_add_sigmoid" }; { "mlmodel_add_softmax", "k_mlmodel_add_softmax" }; { "mlmodel_forward", "k_mlmodel_forward" }; { "mlmodel_predict", "k_mlmodel_predict" }; { "mlmodel_predict_class", "k_mlmodel_predict_class" }; { "mlmodel_save", "k_mlmodel_save" }; { "mlmodel_seq", "k_mlmodel_seq" }; { "mlones", "k_mlones" }; { "mlrand", "k_mlrand" }; { "mlrandn", "k_mlrandn" }; { "mlt_add", "k_mlt_add" }; { "mlt_cpu", "k_mlt_cpu" };
+    { "mlt_flatten", "k_mlt_flatten" }; { "mlt_get", "k_mlt_get" }; { "mlt_gpu", "k_mlt_gpu" }; { "mlt_matmul", "k_mlt_matmul" }; { "mlt_max", "k_mlt_max" }; { "mlt_mean", "k_mlt_mean" }; { "mlt_min", "k_mlt_min" }; { "mlt_mul", "k_mlt_mul" }; { "mlt_print", "k_mlt_print" }; { "mlt_relu", "k_mlt_relu" }; { "mlt_set", "k_mlt_set" }; { "mlt_sigmoid", "k_mlt_sigmoid" }; { "mlt_softmax", "k_mlt_softmax" }; { "mlt_sub", "k_mlt_sub" }; { "mlt_sum", "k_mlt_sum" }; { "mlt_tanh", "k_mlt_tanh" }; { "mlt_tolist", "k_mlt_tolist" }; { "mlt_transpose", "k_mlt_transpose" }; { "mltensor_from_list", "k_mltensor_from_list" }; { "mltensor_shape", "k_mltensor_shape" }; { "mlzeros", "k_mlzeros" }; { "netdel", "k_netdel" }; { "netdl", "k_netdl" }; { "netdns", "k_netdns" }; { "netget", "k_netget" };
+    { "netjson", "k_netjson" }; { "netpatch", "k_netpatch" }; { "netping", "k_netping" }; { "netpost", "k_netpost" }; { "netput", "k_netput" }; { "oct", "k_oct" }; { "onset", "k_onset" }; { "ord", "k_ord" }; { "osbase", "k_osbase" }; { "osboot", "k_osboot" }; { "oscd", "k_oscd" }; { "osclipget", "k_osclipget" }; { "osclipset", "k_osclipset" }; { "osdir", "k_osdir" }; { "osext", "k_osext" }; { "osget", "k_osget" }; { "oshalt", "k_oshalt" }; { "osjoin", "k_osjoin" }; { "osnoti", "k_osnoti" }; { "osopen", "k_osopen" }; { "ospath", "k_ospath" }; { "ospwd", "k_ospwd" }; { "osram", "k_osram" }; { "osrun", "k_osrun" }; { "ossys", "k_ossys" };
+    { "osuptime", "k_osuptime" }; { "osuser", "k_osuser" }; { "rand", "k_rand" }; { "round", "k_round" }; { "rxchop", "k_rxchop" }; { "rxcount", "k_rxcount" }; { "rxfind", "k_rxfind" }; { "rxfull", "k_rxfull" }; { "rxgroups", "k_rxgroups" }; { "rxmatch", "k_rxmatch" }; { "rxswap", "k_rxswap" }; { "serbytes", "k_serbytes" }; { "serdecode", "k_serdecode" }; { "serencode", "k_serencode" }; { "serfrombytes", "k_serfrombytes" }; { "sin", "k_sin" }; { "sqrt", "k_sqrt" }; { "sum", "k_sum" }; { "tan", "k_tan" }; { "testcheck", "k_testcheck" }; { "testrun", "k_testrun" }; { "testrun_summary", "k_testrun_summary" }; { "type", "k_type" }; { "uibtn", "k_uibtn" }; { "uicheck", "k_uicheck" };
+    { "uicheck_get", "k_uicheck_get" }; { "uicheck_set", "k_uicheck_set" }; { "uicheck_toggle", "k_uicheck_toggle" }; { "uiclip_get", "k_uiclip_get" }; { "uiclip_set", "k_uiclip_set" }; { "uidialog_ask", "k_uidialog_ask" }; { "uidialog_info", "k_uidialog_info" }; { "uidialog_input", "k_uidialog_input" }; { "uientry", "k_uientry" }; { "uientry_clear", "k_uientry_clear" }; { "uientry_get", "k_uientry_get" }; { "uientry_set", "k_uientry_set" }; { "uigrid", "k_uigrid" }; { "uiinfo_screenheight", "k_uiinfo_screenheight" }; { "uiinfo_screenwidth", "k_uiinfo_screenwidth" }; { "uilabel", "k_uilabel" }; { "uilabel_text", "k_uilabel_text" }; { "uipack", "k_uipack" }; { "uiplace", "k_uiplace" }; { "uiprog", "k_uiprog" }; { "uiprog_set", "k_uiprog_set" }; { "uirun", "k_uirun" }; { "uislider", "k_uislider" }; { "uislider_get", "k_uislider_get" }; { "uislider_set", "k_uislider_set" };
+    { "uitext", "k_uitext" }; { "uitext_clear", "k_uitext_clear" }; { "uitext_get", "k_uitext_get" }; { "uitext_insert", "k_uitext_insert" }; { "uivar_bool", "k_uivar_bool" }; { "uivar_get", "k_uivar_get" }; { "uivar_int", "k_uivar_int" }; { "uivar_set", "k_uivar_set" }; { "uivar_str", "k_uivar_str" }; { "uiwin", "k_uiwin" }; { "uiwin_center", "k_uiwin_center" }; { "uiwin_close", "k_uiwin_close" }; { "uiwin_flip", "k_uiwin_flip" }; { "uiwin_run", "k_uiwin_run" }; { "uiwin_title", "k_uiwin_title" }; { "vis_agegender", "k_vis_agegender" }; { "vis_color", "k_vis_color" }; { "vis_emotion", "k_vis_emotion" }; { "vis_eyes", "k_vis_eyes" }; { "vis_facedetect", "k_vis_facedetect" }; { "vis_facemesh", "k_vis_facemesh" }; { "vis_facerecog", "k_vis_facerecog" }; { "vis_flow", "k_vis_flow" }; { "vis_hands", "k_vis_hands" }; { "vis_landmarks", "k_vis_landmarks" };
+    { "vis_motion", "k_vis_motion" }; { "vis_objects", "k_vis_objects" }; { "vis_plate", "k_vis_plate" }; { "vis_pose", "k_vis_pose" }; { "vis_qr", "k_vis_qr" }; { "vis_segment", "k_vis_segment" }; { "viscam", "k_viscam" }; { "viscam_close", "k_viscam_close" }; { "viscam_height", "k_viscam_height" }; { "viscam_list", "k_viscam_list" }; { "viscam_open", "k_viscam_open" }; { "viscam_width", "k_viscam_width" }; { "visdraw_box", "k_visdraw_box" }; { "visdraw_circle", "k_visdraw_circle" }; { "visdraw_line", "k_visdraw_line" }; { "visdraw_text", "k_visdraw_text" }; { "visface_add", "k_visface_add" }; { "visface_load", "k_visface_load" }; { "visface_remove", "k_visface_remove" }; { "visface_save", "k_visface_save" }; { "visfeature_detect", "k_visfeature_detect" }; { "visframe", "k_visframe" }; { "visframe_blank", "k_visframe_blank" }; { "visframe_blur", "k_visframe_blur" }; { "visframe_contours", "k_visframe_contours" };
+    { "visframe_crop", "k_visframe_crop" }; { "visframe_edges_canny", "k_visframe_edges_canny" }; { "visframe_equalize", "k_visframe_equalize" }; { "visframe_flip", "k_visframe_flip" }; { "visframe_gray", "k_visframe_gray" }; { "visframe_histogram", "k_visframe_histogram" }; { "visframe_resize", "k_visframe_resize" }; { "visframe_rgb", "k_visframe_rgb" }; { "visframe_rotate", "k_visframe_rotate" }; { "visframe_show", "k_visframe_show" }; { "visframe_size", "k_visframe_size" }; { "visframe_threshold", "k_visframe_threshold" }; { "visload", "k_visload" }; { "visocr", "k_visocr" }; { "visrec_frame", "k_visrec_frame" }; { "visrec_start", "k_visrec_start" }; { "visrec_stop", "k_visrec_stop" }; { "vissave", "k_vissave" }; { "visshot", "k_visshot" }; { "vistemplate", "k_vistemplate" }; { "visvid", "k_visvid" }; { "visvid_close", "k_visvid_close" }; { "visvid_close_writer", "k_visvid_close_writer" }; { "visvid_duration", "k_visvid_duration" }; { "visvid_fps", "k_visvid_fps" };
+    { "visvid_framecount", "k_visvid_framecount" }; { "visvid_read", "k_visvid_read" }; { "visvid_seek", "k_visvid_seek" }; { "visvid_write", "k_visvid_write" }; { "visvid_writer", "k_visvid_writer" }; { "xmlattr", "k_xmlattr" }; { "xmlget", "k_xmlget" }; { "xmlparse", "k_xmlparse" }; { "xmlstring", "k_xmlstring" }; { "zip", "k_ltzip" }; { "zpadd", "k_zpadd" }; { "zplist", "k_zplist" }; { "zppack", "k_zppack" }; { "zprem", "k_zprem" }; { "zpunpack", "k_zpunpack" } ::
+
+~ Built-ins that return void in expression position (VOID_BUILTINS).
+ad vmap =
+    { "Aclear", 1 }; { "Adrop", 1 }; { "Aset", 1 }; { "Ladd", 1 }; { "Lclear", 1 }; { "Ldrop", 1 }; { "Lextend", 1 }; { "Lflip", 1 }; { "Linsert", 1 }; { "Lsort", 1 }; { "csvwrite", 1 }; { "cxacquire", 1 }; { "cxdec", 1 }; { "cxinc", 1 }; { "cxpush", 1 }; { "cxrelease", 1 }; { "cxsend", 1 }; { "dqdpushl", 1 }; { "dqdpushr", 1 }; { "dsadd", 1 }; { "dsenqueue", 1 }; { "dsgedge", 1 }; { "dshpush", 1 }; { "dsllpush", 1 }; { "dsmatset", 1 };
+    { "dspush", 1 }; { "dsrem", 1 }; { "dstadd", 1 }; { "fadd", 1 }; { "fdel", 1 }; { "finback_buy", 1 }; { "finback_cash", 1 }; { "finback_commission", 1 }; { "finback_sell", 1 }; { "finchart_candle", 1 }; { "finchart_compare", 1 }; { "finchart_line", 1 }; { "finchart_portfolio", 1 }; { "finchart_save", 1 }; { "finchart_show", 1 }; { "finport_add", 1 }; { "fmkdir", 1 }; { "frmdir", 1 }; { "fwrite", 1 }; { "gm_event_post", 1 }; { "gm_quit", 1 }; { "gm_stop", 1 }; { "gmcam_follow", 1 }; { "gmcam_pos", 1 }; { "gmcam_zoom", 1 };
+    { "gmdraw_circle", 1 }; { "gmdraw_line", 1 }; { "gmdraw_point", 1 }; { "gmdraw_rect", 1 }; { "gmdraw_text", 1 }; { "gmgroup_add", 1 }; { "gmgroup_clear", 1 }; { "gmgroup_draw", 1 }; { "gmgroup_remove", 1 }; { "gmgroup_update", 1 }; { "gmmusic_play", 1 }; { "gmmusic_stop", 1 }; { "gmsound_play", 1 }; { "gmsound_stop", 1 }; { "gmsound_vol", 1 }; { "gmsp_accel", 1 }; { "gmsp_draw", 1 }; { "gmsp_kill", 1 }; { "gmsp_move", 1 }; { "gmsp_moveto", 1 }; { "gmsp_pos", 1 }; { "gmsp_vel", 1 }; { "gmsp_visible", 1 }; { "gmsp_x", 1 }; { "gmsp_y", 1 };
+    { "gmwin_caption", 1 }; { "gmwin_clear", 1 }; { "gmwin_flip", 1 }; { "gmwin_fps", 1 }; { "jswrite", 1 }; { "mlmodel_add_linear", 1 }; { "mlmodel_add_relu", 1 }; { "mlmodel_add_sigmoid", 1 }; { "mlmodel_add_softmax", 1 }; { "mlt_print", 1 }; { "mlt_set", 1 }; { "onset", 1 }; { "oscd", 1 }; { "osclipset", 1 }; { "osnoti", 1 }; { "osopen", 1 }; { "uicheck_set", 1 }; { "uicheck_toggle", 1 }; { "uiclip_set", 1 }; { "uientry_clear", 1 }; { "uientry_set", 1 }; { "uigrid", 1 }; { "uilabel_text", 1 }; { "uipack", 1 };
+    { "uiplace", 1 }; { "uiprog_set", 1 }; { "uislider_set", 1 }; { "uitext_clear", 1 }; { "uitext_insert", 1 }; { "uivar_set", 1 }; { "uiwin_center", 1 }; { "uiwin_close", 1 }; { "uiwin_flip", 1 }; { "uiwin_title", 1 }; { "viscam_close", 1 }; { "viscam_open", 1 }; { "visdraw_box", 1 }; { "visdraw_circle", 1 }; { "visdraw_line", 1 }; { "visdraw_text", 1 }; { "visface_add", 1 }; { "visface_load", 1 }; { "visface_remove", 1 }; { "visface_save", 1 }; { "visframe_blur", 1 }; { "visframe_crop", 1 }; { "visframe_edges_canny", 1 }; { "visframe_equalize", 1 }; { "visframe_flip", 1 };
+    { "visframe_gray", 1 }; { "visframe_resize", 1 }; { "visframe_rgb", 1 }; { "visframe_rotate", 1 }; { "visframe_show", 1 }; { "visframe_threshold", 1 }; { "visrec_frame", 1 }; { "visrec_start", 1 }; { "visrec_stop", 1 }; { "vissave", 1 }; { "visshot", 1 }; { "visvid_close", 1 }; { "visvid_close_writer", 1 }; { "visvid_seek", 1 }; { "visvid_write", 1 } ::
+
+~ ----------------------- output lines ------------------------------
+~ Python joins self._lines with "\n" and print() adds the final newline;
+~ we accumulate the lines in a list and kjoin them, then display.
+
+fxn dec <kgpad> <ind> |>
+    out = "" ::
+    i = 0 ::
+    denta i < ind |>
+        out = out ++ "    " ::
+        i = i + 1 ::
+    <|::
+    return out ::
+<|::
+
+~ Python _emit: indent + line.
+fxn dec <keline> <g, s> |>
+    Ladd(Aget(g, "out"), fxn kgpad <Aget(g, "indent")> ++ s) ::
+<|::
+
+~ Python _emit_raw: line verbatim.
+fxn dec <kgen_raw> <g, s> |>
+    Ladd(Aget(g, "out"), s) ::
+<|::
+
+~ ----------------------- string helpers ----------------------------
+
+~ Python str.replace chain used by CodeGen._testcheck_call.
+~ Scans forward past each inserted replacement so a `new` that contains
+~ `old` (e.g. "\"" -> "\\\"") cannot loop forever.
+fxn dec <krep> <s, old, new> |>
+    out = "" ::
+    pos = 0 ::
+    n = Slen(s) ::
+    ol = Slen(old) ::
+    if ol < 1 |>
+        return s ::
+    <|::
+    denta 1 |>
+        sub = fxn ksl <s, pos, n> ::
+        i = Sfind(sub, old) ::
+        if i < 0 |>
+            out = out ++ sub ::
+            halt ::
+        <|::
+        i = i + pos ::
+        out = out ++ fxn ksl <s, pos, i> ++ new ::
+        pos = i + ol ::
+    <|::
+    return out ::
+<|::
+
+~ Python ", ".join(...)
+fxn dec <kjoin> <lst, sep> |>
+    out = "" ::
+    i = 0 ::
+    n = Llen(lst) ::
+    denta i < n |>
+        if i > 0 |>
+            out = out ++ sep ::
+        <|::
+        out = out ++ Lget(lst, i) ::
+        i = i + 1 ::
+    <|::
+    return out ::
+<|::
+
+~ ----------------------- scope bookkeeping --------------------------
+~ declared = stack of name-lists (Python: list of sets).
+
+fxn dec <kscope_push> <g> |>
+    lt sc = 0 ::
+    Lclear(sc) ::
+    Ladd(Aget(g, "declared"), sc) ::
+<|::
+
+fxn dec <kscope_pop> <g> |>
+    d = Aget(g, "declared") ::
+    Lpop(d, Llen(d) - 1) ::
+<|::
+
+fxn dec <kdeclare> <g, name> |>
+    d = Aget(g, "declared") ::
+    Ladd(Lget(d, Llen(d) - 1), name) ::
+<|::
+
+~ Python CodeGen._is_declared: innermost scope first.
+fxn dec <kdeclared> <g, name> |>
+    d = Aget(g, "declared") ::
+    i = Llen(d) - 1 ::
+    denta i => 0 |>
+        if Lhas(Lget(d, i), name) |>
+            return 1 ::
+        <|::
+        i = i - 1 ::
+    <|::
+    return 0 ::
+<|::
+
+~ Python CodeGen._is_known_name.
+fxn dec <kis_known> <g, name> |>
+    if name == "self" &+ name == "PI" &+ name == "E" |>
+        return 1 ::
+    <|::
+    if fxn kdeclared <g, name> |>
+        return 1 ::
+    <|::
+    if Lhas(Aget(g, "funcs"), name) |>
+        return 1 ::
+    <|::
+    if Lhas(Aget(g, "classes"), name) |>
+        return 1 ::
+    <|::
+    return 0 ::
+<|::
+
+~ ----------------------- errors -------------------------------------
+~ Python CodeGen._error -> CodeGenError(msg, line, col, filename).
+
+fxn dec <kgen_error> <g, msg, node> |>
+    ln = 0 ::
+    cl = 0 ::
+    if type(node) =\ "void" |>
+        ln = Aget(node, "line") ::
+        cl = Aget(node, "col") ::
+    <|::
+    fxn kerrat <Aget(g, "fname"), ln, cl, msg> ::
+<|::
+
+~ ----------------------- C string literal body ---------------------
+~ Python CodeGen._c_string.
+
+fxn dec <koct3> <v> |>
+    d = "01234567" ::
+    r = "" ::
+    if v // 8 // 8 // 8 > 0 |>
+        r = r ++ d[v // 8 // 8 // 8 /// 8] ::
+    <|::
+    r = r ++ d[v // 8 // 8 /// 8] ++ d[v // 8 /// 8] ++ d[v /// 8] ::
+    return r ::
+<|::
+
+fxn dec <kc_string> <v> |>
+    out = "\"" ::
+    i = 0 ::
+    n = Slen(v) ::
+    denta i < n |>
+        c = v[i] ::
+        if c == "\\" |>
+            out = out ++ "\\\\" ::
+        <|::
+        elif c == "\"" |>
+            out = out ++ "\\\"" ::
+        <|::
+        elif c == "\n" |>
+            out = out ++ "\\n" ::
+        <|::
+        elif c == "\r" |>
+            out = out ++ "\\r" ::
+        <|::
+        elif c == "\t" |>
+            out = out ++ "\\t" ::
+        <|::
+        else |>
+            o = ord(c) ::
+            if o < 32 &+ o == 127 |>
+                out = out ++ "\\" ++ fxn koct3 <o> ::
+            <|::
+            else |>
+                out = out ++ c ::
+            <|::
+        <|::
+        i = i + 1 ::
+    <|::
+    return out ++ "\"" ::
+<|::
+
+~ ----------------------- path helpers ------------------------------
+~ os.path.isabs (Windows-shaped; the corpus only ever uses relative
+~ use-paths, where both implementations agree).
+
+fxn dec <kisabs> <p> |>
+    if Slen(p) == 0 |>
+        return 0 ::
+    <|::
+    if p[0] == "/" &+ p[0] == "\\" |>
+        return 1 ::
+    <|::
+    if Slen(p) > 1 && p[1] == ":" |>
+        return 1 ::
+    <|::
+    return 0 ::
+<|::
+
+~ ----------------------- expression codegen -------------------------
+~ Python CodeGen._gen_expr and friends.  Dispatch order matters: it is
+~ the reference's order, so error cases land identically.
+
+fxn dec <kgen_binop> <g, node> |>
+    l = fxn kgen_expr <g, Aget(node, "left")> ::
+    r = fxn kgen_expr <g, Aget(node, "right")> ::
+    op = Aget(node, "op") ::
+    if op == "+" |>
+        return "k_add(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "-" |>
+        return "k_sub(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "*" |>
+        return "k_mul(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "/" |>
+        return "k_div(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "//" |>
+        return "k_idiv(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "///" |>
+        return "k_mod(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "^" |>
+        return "k_pow(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "%" |>
+        return "k_pct(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "++" |>
+        return "k_concat(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "==" |>
+        return "k_eq(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "=\\" |>
+        return "k_neq(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "<" |>
+        return "k_lt(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == ">" |>
+        return "k_gt(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "=<" |>
+        return "k_lte(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "=>" |>
+        return "k_gte(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "&&" |>
+        return "k_and(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    elif op == "&+" |>
+        return "k_or(" ++ l ++ "," ++ r ++ ")" ::
+    <|::
+    fxn kgen_error <g, "Unknown operator: " ++ op, node> ::
+    return "" ::
+<|::
+
+~ Python CodeGen._gen_method_call -- obj and args are generated twice
+~ (once by _gen_func_call, once here), exactly like the reference.
+fxn dec <kgen_method> <g, node> |>
+    ob = Aget(node, "obj") ::
+    obj = fxn kgen_expr <g, ob> ::
+    lt args = 0 ::
+    Lclear(args) ::
+    la = Aget(node, "args") ::
+    i = 0 ::
+    denta i < Llen(la) |>
+        Ladd(args, fxn kgen_expr <g, Lget(la, i)>) ::
+        i = i + 1 ::
+    <|::
+    as_ = fxn kjoin <args, ", "> ::
+    cname = "" ::
+    if type(ob) =\ "void" && Aget(ob, "kind") == "Identifier" |>
+        if Ahas(Aget(g, "ctypes"), Aget(ob, "name")) |>
+            cname = Aget(Aget(g, "ctypes"), Aget(ob, "name")) ::
+        <|::
+    <|::
+    if cname =\ "" |>
+        if Slen(as_) > 0 |>
+            return "kmethod_" ++ cname ++ "_" ++ Aget(node, "name") ++ "(" ++ obj ++ ", " ++ as_ ++ ")" ::
+        <|::
+        return "kmethod_" ++ cname ++ "_" ++ Aget(node, "name") ++ "(" ++ obj ++ ")" ::
+    <|::
+    return "k_method_call(" ++ obj ++ ", kv_str('" ++ Aget(node, "name") ++ "'), " ++ as_ ++ ")" ::
+<|::
+
+fxn dec <kgen_call> <g, node> |>
+    lt args = 0 ::
+    Lclear(args) ::
+    la = Aget(node, "args") ::
+    i = 0 ::
+    denta i < Llen(la) |>
+        Ladd(args, fxn kgen_expr <g, Lget(la, i)>) ::
+        i = i + 1 ::
+    <|::
+    as_ = fxn kjoin <args, ", "> ::
+    if type(Aget(node, "obj")) =\ "void" |>
+        return fxn kgen_method <g, node> ::
+    <|::
+    return "kf_" ++ Aget(node, "name") ++ "(" ++ as_ ++ ")" ::
+<|::
+
+~ Python CodeGen._testcheck_call.
+fxn dec <kgen_testcheck> <g, node> |>
+    lt args = 0 ::
+    Lclear(args) ::
+    la = Aget(node, "args") ::
+    i = 0 ::
+    denta i < Llen(la) |>
+        Ladd(args, fxn kgen_expr <g, Lget(la, i)>) ::
+        i = i + 1 ::
+    <|::
+    as_ = fxn kjoin <args, ", "> ::
+    text = Aget(node, "text") ::
+    if text == "" |>
+        text = as_ ::
+    <|::
+    esc = fxn krep <text, "\\", "\\\\"> ::
+    esc = fxn krep <esc, "\"", "\\\""> ::
+    esc = fxn krep <esc, "\n", "\\n"> ::
+    esc = fxn krep <esc, "\r", ""> ::
+    esc = fxn krep <esc, "\t", "\\t"> ::
+    return "k_testcheck(" ++ as_ ++ ", \"" ++ esc ++ "\")" ::
+<|::
+
+~ Python CodeGen._gen_builtin (stmt=1 mirrors the statement branch of
+~ _gen_stmt, which never wraps void built-ins in the comma expression).
+fxn dec <kgen_builtin> <g, node, stmt> |>
+    fn = Aget(node, "func") ::
+    if fn == "testcheck" |>
+        r = fxn kgen_testcheck <g, node> ::
+        if stmt |>
+            return r ++ ";" ::
+        <|::
+        return r ::
+    <|::
+    c = Aget(Aget(g, "bmap"), fn) ::
+    if type(c) =\ "void" |>
+        lt args = 0 ::
+        Lclear(args) ::
+        la = Aget(node, "args") ::
+        i = 0 ::
+        denta i < Llen(la) |>
+            Ladd(args, fxn kgen_expr <g, Lget(la, i)>) ::
+            i = i + 1 ::
+        <|::
+        as_ = fxn kjoin <args, ", "> ::
+        if stmt |>
+            return c ++ "(" ++ as_ ++ ");" ::
+        <|::
+        if Ahas(Aget(g, "vmap"), fn) |>
+            return "(" ++ c ++ "(" ++ as_ ++ "), kv_void())" ::
+        <|::
+        return c ++ "(" ++ as_ ++ ")" ::
+    <|::
+    if !&stmt && fn == "range" |>
+        return "kv_void()" ::
+    <|::
+    fxn kgen_error <g, "Unknown built-in: '" ++ fn ++ "'", node> ::
+    return "" ::
+<|::
+
+~ Python CodeGen._gen_inline_dict.
+fxn dec <kgen_idict> <g, node> |>
+    lt parts = 0 ::
+    Lclear(parts) ::
+    prs = Aget(node, "pairs") ::
+    i = 0 ::
+    denta i < Llen(prs) |>
+        pair = Lget(prs, i) ::
+        key = Lget(pair, 0) ::
+        val = Lget(pair, 1) ::
+        kv = fxn kgen_expr <g, key> ::
+        vv = fxn kgen_expr <g, val> ::
+        if Aget(key, "kind") == "StrLiteral" |>
+            Ladd(parts, "kdict_set(_tmp_d->dict, " ++ kv ++ "->s, " ++ vv ++ ")") ::
+        <|::
+        else |>
+            Ladd(parts, "kdict_set(_tmp_d->dict, k_S(" ++ kv ++ ")->s, " ++ vv ++ ")") ::
+        <|::
+        i = i + 1 ::
+    <|::
+    return "({ KVal* _tmp_d = kv_dict(); " ++ fxn kjoin <parts, "; "> ++ "; _tmp_d; })" ::
+<|::
+
+~ Python CodeGen._gen_inline_list (tuples reuse it).
+fxn dec <kgen_ilist> <g, node> |>
+    lt parts = 0 ::
+    Lclear(parts) ::
+    els = Aget(node, "elements") ::
+    i = 0 ::
+    denta i < Llen(els) |>
+        Ladd(parts, "k_Ladd(_tmp_l, " ++ fxn kgen_expr <g, Lget(els, i)> ++ ")") ::
+        i = i + 1 ::
+    <|::
+    return "(({KVal* _tmp_l = kv_list(); " ++ fxn kjoin <parts, "; "> ++ "; _tmp_l;}))" ::
+<|::
+
+~ Python CodeGen._gen_template_string.
+fxn dec <kgen_template> <g, node> |>
+    pa = Aget(node, "parts") ::
+    n = Llen(pa) ::
+    if n == 0 |>
+        return "kv_str(\"\")" ::
+    <|::
+    if n == 1 && Aget(Lget(pa, 0), "kind") == "StrLiteral" |>
+        return fxn kgen_expr <g, Lget(pa, 0)> ::
+    <|::
+    lt gs = 0 ::
+    Lclear(gs) ::
+    i = 0 ::
+    denta i < n |>
+        Ladd(gs, fxn kgen_expr <g, Lget(pa, i)>) ::
+        i = i + 1 ::
+    <|::
+    res = Lget(gs, 0) ::
+    i = 1 ::
+    denta i < n |>
+        res = "k_concat(" ++ res ++ ", " ++ Lget(gs, i) ++ ")" ::
+        i = i + 1 ::
+    <|::
+    return res ::
+<|::
+
+fxn dec <kgen_expr> <g, node> |>
+    kind = Aget(node, "kind") ::
+    if kind == "IntLiteral" |>
+        return "kv_int(" ++ S(Aget(node, "value")) ++ "LL)" ::
+    <|::
+    elif kind == "FltLiteral" |>
+        return "kv_flt(" ++ fxn kfmtf <Aget(node, "value")> ++ ")" ::
+    <|::
+    elif kind == "StrLiteral" |>
+        return "kv_str(" ++ fxn kc_string <Aget(node, "value")> ++ ")" ::
+    <|::
+    elif kind == "BoolLiteral" |>
+        if Aget(node, "value") |>
+            return "kv_bool(true)" ::
+        <|::
+        return "kv_bool(false)" ::
+    <|::
+    elif kind == "VoidLiteral" |>
+        return "kv_void()" ::
+    <|::
+    elif kind == "Identifier" |>
+        nm = Aget(node, "name") ::
+        if nm == "PI" |>
+            return "K_PI" ::
+        <|::
+        if nm == "E" |>
+            return "K_E" ::
+        <|::
+        if !&fxn kis_known <g, nm> |>
+            fxn kgen_error <g, "Undefined variable: '" ++ nm ++ "'", node> ::
+        <|::
+        return nm ::
+    <|::
+    elif kind == "MemberAccess" |>
+        obj = fxn kgen_expr <g, Aget(node, "obj")> ::
+        return "kdict_get(" ++ obj ++ "->dict, \"" ++ Aget(node, "member") ++ "\")" ::
+    <|::
+    elif kind == "IndexAccess" |>
+        obj = fxn kgen_expr <g, Aget(node, "obj")> ::
+        idx = fxn kgen_expr <g, Aget(node, "index")> ::
+        if type(Aget(node, "end")) =\ "void" |>
+            fxn kgen_expr <g, Aget(node, "end")> ::
+        <|::
+        return "k_Lget(" ++ obj ++ ", " ++ idx ++ ")" ::
+    <|::
+    elif kind == "BinOp" |>
+        return fxn kgen_binop <g, node> ::
+    <|::
+    elif kind == "UnaryOp" |>
+        x = fxn kgen_expr <g, Aget(node, "operand")> ::
+        op = Aget(node, "op") ::
+        if op == "-" |>
+            return "kv_flt(-_knum(" ++ x ++ "))" ::
+        <|::
+        if op == "!&" |>
+            return "k_not(" ++ x ++ ")" ::
+        <|::
+        return x ::
+    <|::
+    elif kind == "FuncCall" |>
+        return fxn kgen_call <g, node> ::
+    <|::
+    elif kind == "BuiltinCall" |>
+        return fxn kgen_builtin <g, node, 0> ::
+    <|::
+    elif kind == "AskExpr" |>
+        return "k_ask(" ++ fxn kgen_expr <g, Aget(node, "prompt")> ++ "->s)" ::
+    <|::
+    elif kind == "DictLiteral" |>
+        return fxn kgen_idict <g, node> ::
+    <|::
+    elif kind == "ListLiteral" |>
+        return fxn kgen_ilist <g, node> ::
+    <|::
+    elif kind == "TupleLiteral" |>
+        return fxn kgen_ilist <g, node> ::
+    <|::
+    elif kind == "TemplateString" |>
+        return fxn kgen_template <g, node> ::
+    <|::
+    fxn kgen_error <g, "Cannot generate expression for " ++ kind, node> ::
+    return "" ::
+<|::
+
+~ ----------------------- statement codegen --------------------------
+~ Python CodeGen._gen_stmt and friends; dispatch order is the reference's.
+
+fxn dec <kgen_block> <g, body> |>
+    fxn kscope_push <g> ::
+    i = 0 ::
+    denta i < Llen(body) |>
+        fxn kgen_stmt <g, Lget(body, i)> ::
+        i = i + 1 ::
+    <|::
+    fxn kscope_pop <g> ::
+<|::
+
+fxn dec <kgen_vardecl> <g, node> |>
+    val = fxn kgen_expr <g, Aget(node, "value")> ::
+    nm = Aget(node, "name") ::
+    fxn kdeclare <g, nm> ::
+    dtype = Aget(node, "dtype") ::
+    if dtype == "lt" |>
+        if Aget(Aget(node, "value"), "kind") == "ListLiteral" |>
+            els = Aget(Aget(node, "value"), "elements") ::
+            if Llen(els) == 1 |>
+                ek = Aget(Lget(els, 0), "kind") ::
+                if ek == "BuiltinCall" &+ ek == "FuncCall" |>
+                    ev = fxn kgen_expr <g, Lget(els, 0)> ::
+                    fxn keline <g, "KVal* " ++ nm ++ " = " ++ ev ++ ";"> ::
+                    return ::
+                <|::
+            <|::
+            fxn keline <g, "KVal* " ++ nm ++ " = kv_list();"> ::
+            i = 0 ::
+            denta i < Llen(els) |>
+                ev = fxn kgen_expr <g, Lget(els, i)> ::
+                fxn keline <g, "k_Ladd(" ++ nm ++ ", " ++ ev ++ ");"> ::
+                i = i + 1 ::
+            <|::
+            return ::
+        <|::
+        fxn keline <g, "KVal* " ++ nm ++ " = " ++ val ++ ";"> ::
+        return ::
+    <|::
+    elif dtype == "zl" |>
+        if Aget(Aget(node, "value"), "kind") == "TupleLiteral" |>
+            els = Aget(Aget(node, "value"), "elements") ::
+            fxn keline <g, "KVal* " ++ nm ++ " = kv_list();"> ::
+            i = 0 ::
+            denta i < Llen(els) |>
+                ev = fxn kgen_expr <g, Lget(els, i)> ::
+                fxn keline <g, "k_Ladd(" ++ nm ++ ", " ++ ev ++ ");"> ::
+                i = i + 1 ::
+            <|::
+            return ::
+        <|::
+        fxn keline <g, "KVal* " ++ nm ++ " = " ++ val ++ ";"> ::
+        return ::
+    <|::
+    elif dtype == "ad" |>
+        if Aget(Aget(node, "value"), "kind") == "DictLiteral" |>
+            prs = Aget(Aget(node, "value"), "pairs") ::
+            fxn keline <g, "KVal* " ++ nm ++ " = kv_dict();"> ::
+            i = 0 ::
+            denta i < Llen(prs) |>
+                pair = Lget(prs, i) ::
+                key = Lget(pair, 0) ::
+                valn = Lget(pair, 1) ::
+                kv = fxn kgen_expr <g, key> ::
+                vv = fxn kgen_expr <g, valn> ::
+                if Aget(key, "kind") == "StrLiteral" |>
+                    fxn keline <g, "kdict_set(" ++ nm ++ "->dict, " ++ kv ++ "->s, " ++ vv ++ ");"> ::
+                <|::
+                else |>
+                    fxn keline <g, "kdict_set(" ++ nm ++ "->dict, k_S(" ++ kv ++ ")->s, " ++ vv ++ ");"> ::
+                <|::
+                i = i + 1 ::
+            <|::
+            return ::
+        <|::
+        fxn keline <g, "KVal* " ++ nm ++ " = " ++ val ++ ";"> ::
+        return ::
+    <|::
+    fxn keline <g, "KVal* " ++ nm ++ " = " ++ val ++ ";"> ::
+<|::
+
+fxn dec <kgen_assign> <g, node> |>
+    val = fxn kgen_expr <g, Aget(node, "value")> ::
+    tgt = Aget(node, "target") ::
+    tk = Aget(tgt, "kind") ::
+    if tk == "Identifier" |>
+        tn = Aget(tgt, "name") ::
+        if !&fxn kdeclared <g, tn> |>
+            fxn kdeclare <g, tn> ::
+            fxn keline <g, "KVal* " ++ tn ++ " = " ++ val ++ ";"> ::
+            return ::
+        <|::
+        fxn keline <g, tn ++ " = " ++ val ++ ";"> ::
+        return ::
+    <|::
+    elif tk == "MemberAccess" |>
+        obj = fxn kgen_expr <g, Aget(tgt, "obj")> ::
+        fxn keline <g, "kdict_set(" ++ obj ++ "->dict, \"" ++ Aget(tgt, "member") ++ "\", " ++ val ++ ");"> ::
+        return ::
+    <|::
+    fxn keline <g, fxn kgen_expr <g, tgt> ++ " = " ++ val ++ ";" > ::
+<|::
+
+fxn dec <kgen_if> <g, node> |>
+    cond = fxn kgen_expr <g, Aget(node, "condition")> ::
+    fxn keline <g, "if (k_truthy(" ++ cond ++ ")) {"> ::
+    Aset(g, "indent", Aget(g, "indent") + 1) ::
+    fxn kgen_block <g, Aget(node, "then_body")> ::
+    Aset(g, "indent", Aget(g, "indent") - 1) ::
+    fxn keline <g, "}"> ::
+    ecs = Aget(node, "elif_clauses") ::
+    i = 0 ::
+    denta i < Llen(ecs) |>
+        pair = Lget(ecs, i) ::
+        ec = fxn kgen_expr <g, Lget(pair, 0)> ::
+        fxn keline <g, "else if (k_truthy(" ++ ec ++ ")) {"> ::
+        Aset(g, "indent", Aget(g, "indent") + 1) ::
+        fxn kgen_block <g, Lget(pair, 1)> ::
+        Aset(g, "indent", Aget(g, "indent") - 1) ::
+        fxn keline <g, "}"> ::
+        i = i + 1 ::
+    <|::
+    eb = Aget(node, "else_body") ::
+    if type(eb) =\ "void" && Llen(eb) > 0 |>
+        fxn keline <g, "else {"> ::
+        Aset(g, "indent", Aget(g, "indent") + 1) ::
+        fxn kgen_block <g, eb> ::
+        Aset(g, "indent", Aget(g, "indent") - 1) ::
+        fxn keline <g, "}"> ::
+    <|::
+<|::
+
+fxn dec <kgen_forrange> <g, node> |>
+    start = fxn kgen_expr <g, Aget(node, "start")> ::
+    end = fxn kgen_expr <g, Aget(node, "end")> ::
+    step = fxn kgen_expr <g, Aget(node, "step")> ::
+    v = Aget(node, "var") ::
+    fxn keline <g, "for (long long _k_" ++ v ++ " = (long long)_knum(" ++ start ++ "); _k_" ++ v ++ " < (long long)_knum(" ++ end ++ "); _k_" ++ v ++ " += (long long)_knum(" ++ step ++ ")) {"> ::
+    Aset(g, "indent", Aget(g, "indent") + 1) ::
+    fxn keline <g, "KVal* " ++ v ++ " = kv_int(_k_" ++ v ++ ");"> ::
+    fxn kscope_push <g> ::
+    fxn kdeclare <g, v> ::
+    bd = Aget(node, "body") ::
+    i = 0 ::
+    denta i < Llen(bd) |>
+        fxn kgen_stmt <g, Lget(bd, i)> ::
+        i = i + 1 ::
+    <|::
+    fxn kscope_pop <g> ::
+    Aset(g, "indent", Aget(g, "indent") - 1) ::
+    fxn keline <g, "}"> ::
+<|::
+
+fxn dec <kgen_foreach> <g, node> |>
+    it = fxn kgen_expr <g, Aget(node, "iterable")> ::
+    v = Aget(node, "var") ::
+    idx = "_ki_" ++ v ::
+    fxn keline <g, "for (size_t " ++ idx ++ " = 0; " ++ idx ++ " < " ++ it ++ "->list->len; " ++ idx ++ "++) {"> ::
+    Aset(g, "indent", Aget(g, "indent") + 1) ::
+    fxn keline <g, "KVal* " ++ v ++ " = " ++ it ++ "->list->items[" ++ idx ++ "];"> ::
+    fxn kscope_push <g> ::
+    fxn kdeclare <g, v> ::
+    bd = Aget(node, "body") ::
+    i = 0 ::
+    denta i < Llen(bd) |>
+        fxn kgen_stmt <g, Lget(bd, i)> ::
+        i = i + 1 ::
+    <|::
+    fxn kscope_pop <g> ::
+    Aset(g, "indent", Aget(g, "indent") - 1) ::
+    fxn keline <g, "}"> ::
+<|::
+
+fxn dec <kgen_while> <g, node> |>
+    cond = fxn kgen_expr <g, Aget(node, "condition")> ::
+    fxn keline <g, "while (k_truthy(" ++ cond ++ ")) {"> ::
+    Aset(g, "indent", Aget(g, "indent") + 1) ::
+    fxn kgen_block <g, Aget(node, "body")> ::
+    Aset(g, "indent", Aget(g, "indent") - 1) ::
+    fxn keline <g, "}"> ::
+<|::
+
+fxn dec <kgen_return> <g, node> |>
+    vs = Aget(node, "values") ::
+    n = Llen(vs) ::
+    if n == 0 |>
+        fxn keline <g, "return kv_void();"> ::
+        return ::
+    <|::
+    if n == 1 |>
+        fxn keline <g, "return " ++ fxn kgen_expr <g, Lget(vs, 0)> ++ ";"> ::
+        return ::
+    <|::
+    fxn keline <g, "{ KVal* _ret = kv_list();"> ::
+    Aset(g, "indent", Aget(g, "indent") + 1) ::
+    i = 0 ::
+    denta i < n |>
+        fxn keline <g, "k_Ladd(_ret, " ++ fxn kgen_expr <g, Lget(vs, i)> ++ ");"> ::
+        i = i + 1 ::
+    <|::
+    fxn keline <g, "return _ret;"> ::
+    Aset(g, "indent", Aget(g, "indent") - 1) ::
+    fxn keline <g, "}"> ::
+<|::
+
+fxn dec <kgen_testdecl> <g, node> |>
+    fxn keline <g, "k_test_begin(\"" ++ Aget(node, "name") ++ "\");"> ::
+    bd = Aget(node, "body") ::
+    i = 0 ::
+    denta i < Llen(bd) |>
+        fxn kgen_stmt <g, Lget(bd, i)> ::
+        i = i + 1 ::
+    <|::
+<|::
+
+fxn dec <kgen_try> <g, node> |>
+    fxn keline <g, "/* try */ {"> ::
+    Aset(g, "indent", Aget(g, "indent") + 1) ::
+    bd = Aget(node, "try_body") ::
+    i = 0 ::
+    denta i < Llen(bd) |>
+        fxn kgen_stmt <g, Lget(bd, i)> ::
+        i = i + 1 ::
+    <|::
+    Aset(g, "indent", Aget(g, "indent") - 1) ::
+    fxn keline <g, "}"> ::
+    fxn keline <g, "/* catch (" ++ Aget(node, "error_var") ++ ") */"> ::
+<|::
+
+fxn dec <kgen_class_inst> <g, node> |>
+    lt args = 0 ::
+    Lclear(args) ::
+    la = Aget(node, "args") ::
+    i = 0 ::
+    denta i < Llen(la) |>
+        Ladd(args, fxn kgen_expr <g, Lget(la, i)>) ::
+        i = i + 1 ::
+    <|::
+    as_ = fxn kjoin <args, ", "> ::
+    v = Aget(node, "var_name") ::
+    if v =\ "" |>
+        fxn keline <g, "KVal* " ++ v ++ " = kclass_" ++ Aget(node, "cls_name") ++ "(" ++ as_ ++ ");"> ::
+        fxn kdeclare <g, v> ::
+        Aset(Aget(g, "ctypes"), v, Aget(node, "cls_name")) ::
+    <|::
+    else |>
+        fxn keline <g, "kclass_" ++ Aget(node, "cls_name") ++ "(" ++ as_ ++ ");"> ::
+    <|::
+<|::
+
+fxn dec <kgen_stmt> <g, node> |>
+    if type(node) == "void" |>
+        return ::
+    <|::
+    kind = Aget(node, "kind") ::
+    if kind == "VarDecl" |>
+        fxn kgen_vardecl <g, node> ::
+    <|::
+    elif kind == "Assignment" |>
+        fxn kgen_assign <g, node> ::
+    <|::
+    elif kind == "DisplayStmt" |>
+        v = fxn kgen_expr <g, Aget(node, "value")> ::
+        fxn keline <g, "k_display(" ++ v ++ ");"> ::
+    <|::
+    elif kind == "IfStmt" |>
+        fxn kgen_if <g, node> ::
+    <|::
+    elif kind == "ForRangeStmt" |>
+        fxn kgen_forrange <g, node> ::
+    <|::
+    elif kind == "ForEachStmt" |>
+        fxn kgen_foreach <g, node> ::
+    <|::
+    elif kind == "WhileStmt" |>
+        fxn kgen_while <g, node> ::
+    <|::
+    elif kind == "HaltStmt" |>
+        fxn keline <g, "break;"> ::
+    <|::
+    elif kind == "ContinueStmt" |>
+        fxn keline <g, "continue;"> ::
+    <|::
+    elif kind == "ReturnStmt" |>
+        fxn kgen_return <g, node> ::
+    <|::
+    elif kind == "FuncCall" |>
+        fxn keline <g, fxn kgen_call <g, node> ++ ";"> ::
+    <|::
+    elif kind == "BuiltinCall" |>
+        fxn keline <g, fxn kgen_builtin <g, node, 1> > ::
+    <|::
+    elif kind == "TestDecl" |>
+        fxn kgen_testdecl <g, node> ::
+    <|::
+    elif kind == "UseStmt" |>
+        fxn kgen_use <g, node> ::
+    <|::
+    elif kind == "TryCatch" |>
+        fxn kgen_try <g, node> ::
+    <|::
+    elif kind == "ClassInstantiate" |>
+        fxn kgen_class_inst <g, node> ::
+    <|::
+    elif kind == "FuncDecl" |>
+        return ::
+    <|::
+    elif kind == "ClassDecl" |>
+        return ::
+    <|::
+    else |>
+        fxn keline <g, fxn kgen_expr <g, node> ++ ";"> ::
+    <|::
+<|::
+
+~ ----------------------- declarations -------------------------------
+
+fxn dec <kgen_func_decl> <g, node> |>
+    nm = Aget(node, "name") ::
+    ps = Aget(node, "params") ::
+    sig = "" ::
+    j = 0 ::
+    denta j < Llen(ps) |>
+        if j > 0 |>
+            sig = sig ++ ", " ::
+        <|::
+        sig = sig ++ "KVal* " ++ Lget(ps, j) ::
+        j = j + 1 ::
+    <|::
+    fxn kgen_raw <g, "KVal* kf_" ++ nm ++ "(" ++ sig ++ ") {"> ::
+    Aset(g, "indent", Aget(g, "indent") + 1) ::
+    fxn kscope_push <g> ::
+    j = 0 ::
+    denta j < Llen(ps) |>
+        fxn kdeclare <g, Lget(ps, j)> ::
+        j = j + 1 ::
+    <|::
+    ops = Aget(node, "out_params") ::
+    j = 0 ::
+    denta j < Llen(ops) |>
+        op = Lget(ops, j) ::
+        fxn keline <g, "KVal* " ++ op ++ " = kv_void();"> ::
+        fxn kdeclare <g, op> ::
+        j = j + 1 ::
+    <|::
+    bd = Aget(node, "body") ::
+    j = 0 ::
+    denta j < Llen(bd) |>
+        fxn kgen_stmt <g, Lget(bd, j)> ::
+        j = j + 1 ::
+    <|::
+    fxn kscope_pop <g> ::
+    fxn keline <g, "return kv_void();"> ::
+    Aset(g, "indent", Aget(g, "indent") - 1) ::
+    fxn kgen_raw <g, "}"> ::
+    fxn kgen_raw <g, ""> ::
+<|::
+
+~ Python CodeGen._gen_stmt_cls: self.x = y inside an init body becomes a
+~ kdict_set on the constructor's self variable.
+fxn dec <kgen_stmt_cls> <g, node, self_var> |>
+    if type(node) =\ "void" && Aget(node, "kind") == "Assignment" |>
+        tgt = Aget(node, "target") ::
+        if type(tgt) =\ "void" && Aget(tgt, "kind") == "MemberAccess" |>
+            ob = Aget(tgt, "obj") ::
+            if type(ob) =\ "void" && Aget(ob, "kind") == "Identifier" && Aget(ob, "name") == "self" |>
+                val = fxn kgen_expr <g, Aget(node, "value")> ::
+                fxn keline <g, "kdict_set(" ++ self_var ++ "->dict, \"" ++ Aget(tgt, "member") ++ "\", " ++ val ++ ");"> ::
+                return ::
+            <|::
+        <|::
+    <|::
+    fxn kgen_stmt <g, node> ::
+<|::
+
+fxn dec <kgen_class_decl> <g, node> |>
+    cname = Aget(node, "name") ::
+    init = 0 ::
+    lt methods = 0 ::
+    Lclear(methods) ::
+    lt props = 0 ::
+    Lclear(props) ::
+    bd = Aget(node, "body") ::
+    i = 0 ::
+    denta i < Llen(bd) |>
+        item = Lget(bd, i) ::
+        ik = Aget(item, "kind") ::
+        if ik == "FuncDecl" |>
+            if Aget(item, "name") == "init" |>
+                init = item ::
+            <|::
+            else |>
+                Ladd(methods, item) ::
+            <|::
+        <|::
+        elif ik == "VarDecl" |>
+            Ladd(props, item) ::
+        <|::
+        i = i + 1 ::
+    <|::
+    lt ps = 0 ::
+    Lclear(ps) ::
+    if type(init) == "ad" |>
+        ps = Aget(init, "params") ::
+    <|::
+    sig = "" ::
+    j = 0 ::
+    denta j < Llen(ps) |>
+        if j > 0 |>
+            sig = sig ++ ", " ::
+        <|::
+        sig = sig ++ "KVal* " ++ Lget(ps, j) ::
+        j = j + 1 ::
+    <|::
+    fxn kgen_raw <g, "KVal* kclass_" ++ cname ++ "(" ++ sig ++ ") {"> ::
+    Aset(g, "indent", Aget(g, "indent") + 1) ::
+    fxn keline <g, "KVal* self = kv_dict();"> ::
+    fxn keline <g, "kdict_set(self->dict, \"_class\", kv_str(\"" ++ cname ++ "\"));"> ::
+    j = 0 ::
+    denta j < Llen(props) |>
+        prop = Lget(props, j) ::
+        pval = fxn kgen_expr <g, Aget(prop, "value")> ::
+        fxn keline <g, "kdict_set(self->dict, \"" ++ Aget(prop, "name") ++ "\", " ++ pval ++ ");"> ::
+        j = j + 1 ::
+    <|::
+    if type(init) == "ad" |>
+        ibd = Aget(init, "body") ::
+        j = 0 ::
+        denta j < Llen(ibd) |>
+            fxn kgen_stmt_cls <g, Lget(ibd, j), "self"> ::
+            j = j + 1 ::
+        <|::
+    <|::
+    fxn keline <g, "return self;"> ::
+    Aset(g, "indent", Aget(g, "indent") - 1) ::
+    fxn kgen_raw <g, "}"> ::
+    fxn kgen_raw <g, ""> ::
+    j = 0 ::
+    denta j < Llen(methods) |>
+        m = Lget(methods, j) ::
+        mps = Aget(m, "params") ::
+        msig = "KVal* self" ::
+        k = 0 ::
+        denta k < Llen(mps) |>
+            msig = msig ++ ", KVal* " ++ Lget(mps, k) ::
+            k = k + 1 ::
+        <|::
+        fxn kgen_raw <g, "KVal* kmethod_" ++ cname ++ "_" ++ Aget(m, "name") ++ "(" ++ msig ++ ") {"> ::
+        Aset(g, "indent", Aget(g, "indent") + 1) ::
+        mbd = Aget(m, "body") ::
+        k = 0 ::
+        denta k < Llen(mbd) |>
+            fxn kgen_stmt <g, Lget(mbd, k)> ::
+            k = k + 1 ::
+        <|::
+        fxn keline <g, "return kv_void();"> ::
+        Aset(g, "indent", Aget(g, "indent") - 1) ::
+        fxn kgen_raw <g, "}"> ::
+        fxn kgen_raw <g, ""> ::
+        j = j + 1 ::
+    <|::
+<|::
+
+~ ----------------------- collection ---------------------------------
+
+fxn dec <kcollect_funcs> <g, body> |>
+    i = 0 ::
+    n = Llen(body) ::
+    denta i < n |>
+        nd = Lget(body, i) ::
+        if type(nd) =\ "void" |>
+            kind = Aget(nd, "kind") ::
+            if kind == "FuncDecl" |>
+                nm = Aget(nd, "name") ::
+                Ladd(Aget(g, "funcs"), nm) ::
+                ps = Aget(nd, "params") ::
+                sig = "" ::
+                j = 0 ::
+                denta j < Llen(ps) |>
+                    if j > 0 |>
+                        sig = sig ++ ", " ::
+                    <|::
+                    sig = sig ++ "KVal*" ::
+                    j = j + 1 ::
+                <|::
+                Ladd(Aget(g, "fwds"), "KVal* kf_" ++ nm ++ "(" ++ sig ++ ");") ::
+            <|::
+            elif kind == "UseStmt" |>
+                fxn kcollect_funcs <g, Aget(nd, "body")> ::
+            <|::
+        <|::
+        i = i + 1 ::
+    <|::
+<|::
+
+~ Python CodeGen._collect_names: top-level class names only.
+fxn dec <kcollect_names> <g, body> |>
+    i = 0 ::
+    n = Llen(body) ::
+    denta i < n |>
+        nd = Lget(body, i) ::
+        if type(nd) =\ "void" |>
+            kind = Aget(nd, "kind") ::
+            if kind == "ClassDecl" |>
+                Ladd(Aget(g, "classes"), Aget(nd, "name")) ::
+            <|::
+            elif kind == "UseStmt" |>
+                fxn kcollect_names <g, Aget(nd, "body")> ::
+            <|::
+        <|::
+        i = i + 1 ::
+    <|::
+<|::
+
+fxn dec <kemit_funcs> <g, body> |>
+    i = 0 ::
+    n = Llen(body) ::
+    denta i < n |>
+        nd = Lget(body, i) ::
+        if type(nd) =\ "void" |>
+            kind = Aget(nd, "kind") ::
+            if kind == "FuncDecl" |>
+                fxn kgen_func_decl <g, nd> ::
+            <|::
+            elif kind == "UseStmt" |>
+                fxn kemit_funcs <g, Aget(nd, "body")> ::
+            <|::
+        <|::
+        i = i + 1 ::
+    <|::
+<|::
+
+fxn dec <kemit_classes> <g, body> |>
+    i = 0 ::
+    n = Llen(body) ::
+    denta i < n |>
+        nd = Lget(body, i) ::
+        if type(nd) =\ "void" |>
+            kind = Aget(nd, "kind") ::
+            if kind == "ClassDecl" |>
+                fxn kgen_class_decl <g, nd> ::
+            <|::
+            elif kind == "UseStmt" |>
+                fxn kemit_classes <g, Aget(nd, "body")> ::
+            <|::
+        <|::
+        i = i + 1 ::
+    <|::
+<|::
+
+~ ----------------------- use statements -----------------------------
+~ Python CodeGen._gen_use_prepare: resolve, dedupe, read, parse, and
+~ store the included file's body on the node before collection runs.
+
+fxn dec <kgen_use_prepare> <g, node> |>
+    if Llen(Aget(node, "body")) > 0 |>
+        return ::
+    <|::
+    fp = Aget(node, "filepath") ::
+    root = Aget(g, "root") ::
+    fpath = fp ::
+    if root =\ "" && !&fxn kisabs <fp> |>
+        lt jp = 0 ::
+        Lclear(jp) ::
+        Ladd(jp, root) ::
+        Ladd(jp, fp) ::
+        fpath = fjoin(jp) ::
+    <|::
+    if Lhas(Aget(g, "included"), fpath) |>
+        lt ebody = 0 ::
+        Lclear(ebody) ::
+        Aset(node, "body", ebody) ::
+        return ::
+    <|::
+    if !&fexists(fpath) |>
+        fxn kgen_error <g, "File not found: '" ++ fp ++ "' (resolved: " ++ fpath ++ ")", node> ::
+    <|::
+    Ladd(Aget(g, "included"), fpath) ::
+    src = fread(fpath) ::
+    if type(src) == "void" |>
+        fxn kgen_error <g, "Cannot read '" ++ fp ++ "'", node> ::
+    <|::
+    fname2 = fbase(fpath) ::
+    ad st2 = { "src", src }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", fname2 }; { "source", src } ::
+    fxn klex <st2, Aget(g, "kw")> ::
+    Aset(st2, "pos", 0) ::
+    Aset(st2, "angle_depth", 0) ::
+    Aset(st2, "kw", Aget(g, "kw")) ::
+    lt ls = 0 ::
+    Lclear(ls) ::
+    Ladd(ls, 0) ::
+    i2 = 0 ::
+    n2 = Slen(src) ::
+    denta i2 < n2 |>
+        if src[i2] == "\n" |>
+            Ladd(ls, i2 + 1) ::
+        <|::
+        i2 = i2 + 1 ::
+    <|::
+    Aset(st2, "line_starts", ls) ::
+    prog2 = fxn kparse <st2> ::
+    Aset(node, "body", Aget(prog2, "body")) ::
+    bd = Aget(node, "body") ::
+    i = 0 ::
+    denta i < Llen(bd) |>
+        nd = Lget(bd, i) ::
+        if type(nd) =\ "void" && Aget(nd, "kind") == "UseStmt" |>
+            fxn kgen_use_prepare <g, nd> ::
+        <|::
+        i = i + 1 ::
+    <|::
+<|::
+
+~ Python CodeGen._gen_use: emit the included file's non-decl statements.
+fxn dec <kgen_use> <g, node> |>
+    bd = Aget(node, "body") ::
+    if Llen(bd) == 0 |>
+        return ::
+    <|::
+    fxn keline <g, "/* --- begin '" ++ Aget(node, "filepath") ++ "' --- */"> ::
+    i = 0 ::
+    denta i < Llen(bd) |>
+        nd = Lget(bd, i) ::
+        if type(nd) =\ "void" |>
+            kind = Aget(nd, "kind") ::
+            if kind == "FuncDecl" &+ kind == "ClassDecl" |>
+                ~ already emitted above main()
+            <|::
+            else |>
+                fxn kgen_stmt <g, nd> ::
+            <|::
+        <|::
+        i = i + 1 ::
+    <|::
+    fxn keline <g, "/* --- end '" ++ Aget(node, "filepath") ++ "' --- */"> ::
+<|::
+
+~ ----------------------- program ------------------------------------
+~ Python CodeGen.generate.
+
+fxn dec <kgen_program> <g, prog> |>
+    fxn kgen_raw <g, "#include \"" ++ Aget(g, "runtime") ++ "\""> ::
+    fxn kgen_raw <g, ""> ::
+
+    body = Aget(prog, "body") ::
+
+    ~ Pre-process UseStmt nodes before collecting forward declarations.
+    i = 0 ::
+    denta i < Llen(body) |>
+        nd = Lget(body, i) ::
+        if type(nd) =\ "void" && Aget(nd, "kind") == "UseStmt" |>
+            fxn kgen_use_prepare <g, nd> ::
+        <|::
+        i = i + 1 ::
+    <|::
+
+    fxn kcollect_funcs <g, body> ::
+
+    fw = Aget(g, "fwds") ::
+    i = 0 ::
+    denta i < Llen(fw) |>
+        fxn kgen_raw <g, Lget(fw, i)> ::
+        i = i + 1 ::
+    <|::
+    if Llen(fw) > 0 |>
+        fxn kgen_raw <g, ""> ::
+    <|::
+
+    fxn kcollect_names <g, body> ::
+    fxn kemit_funcs <g, body> ::
+    fxn kemit_classes <g, body> ::
+
+    fxn kgen_raw <g, "int main(int argc, char **argv) {"> ::
+    Aset(g, "indent", 1) ::
+    fxn keline <g, "_k_argc = argc;"> ::
+    fxn keline <g, "_k_argv = argv;"> ::
+
+    i = 0 ::
+    denta i < Llen(body) |>
+        nd = Lget(body, i) ::
+        if type(nd) =\ "void" |>
+            kind = Aget(nd, "kind") ::
+            if kind == "FuncDecl" &+ kind == "ClassDecl" |>
+                ~ already emitted above main()
+            <|::
+            elif kind == "UseStmt" |>
+                ch = Aget(nd, "body") ::
+                j = 0 ::
+                denta j < Llen(ch) |>
+                    cn = Lget(ch, j) ::
+                    if type(cn) =\ "void" |>
+                        ck = Aget(cn, "kind") ::
+                        if ck == "FuncDecl" &+ ck == "ClassDecl" |>
+                            ~ already emitted above main()
+                        <|::
+                        else |>
+                            fxn kgen_stmt <g, cn> ::
+                        <|::
+                    <|::
+                    j = j + 1 ::
+                <|::
+            <|::
+            else |>
+                fxn kgen_stmt <g, nd> ::
+            <|::
+        <|::
+        i = i + 1 ::
+    <|::
+
+    fxn keline <g, "return 0;"> ::
+    Aset(g, "indent", 0) ::
+    fxn kgen_raw <g, "}"> ::
+<|::

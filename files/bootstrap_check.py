@@ -29,9 +29,17 @@ Stage 3 (codegen, runs once files/klc/kgen.kl exists):
     use-not-found errors, which the reference prints with os.path.normcase
     while k_fjoin joins with `/`.
 
-Stage 4 (legacy, informational):
-    Diffs a fully self-hosted `klc` binary against the reference once one
-    has been built into files/klc/. Skipped until then.
+Stage 4 (self-hosted compiler, runs once files/klc/klc.kl exists):
+    Builds klc.kl with the reference compiler, then diffs all three
+    byte-comparable subcommands (tokens, astdump, emit) against
+    `python files/katlans.py ...` over the corpus, edge cases, parse- and
+    codegen-error cases, a missing path, and a non-.kl warning case --
+    byte for byte, exit code for exit code.  Also enforces that
+    klc_version in klc.kl matches KATLANS_VERSION, that the dispatcher's
+    exit codes match argparse's (0 for no arguments, 2 for an unknown
+    command or a missing file), and smoke-tests `klc build` / `klc run`
+    -- including the binary klc builds -- against the reference on
+    hello.kl.
 
 Usage:
     python bootstrap_check.py            # stage 0, plus whichever later stages exist
@@ -324,16 +332,30 @@ def stage2a_parse(files):
     return mismatched
 
 
-def find_klc():
-    """Locate a runnable Katlans-written compiler, if the user has built one."""
-    for cand in ("klc.exe", "klc"):
-        p = os.path.join(REF_DIR, cand)
-        if os.path.exists(p):
-            return [p]
-    klc_py = os.path.join(REF_DIR, "klc.py")
-    if os.path.exists(klc_py):
-        return [sys.executable, klc_py]
-    return None
+def run_klc(klc, sub, path, runtime=None):
+    """stdout bytes + exit code of the compiled klc for one subcommand.
+
+    `emit` needs the runtime header path -- the same string stage 3 passes
+    kgen, so the #include line is byte-identical to the reference's.
+    """
+    argv = [klc, sub, path]
+    if runtime:
+        argv += ["--runtime", runtime]
+    r = subprocess.run(argv, capture_output=True, timeout=180, cwd=PROJECT)
+    return r.stdout, r.returncode
+
+
+def _klc_versions():
+    """(KATLANS_VERSION from katlans.py, klc_version from klc.kl) or None."""
+    def grab(path, pattern):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                m = re.search(pattern, fh.read(), re.M)
+            return m.group(1) if m else None
+        except OSError:
+            return None
+    return (grab(KL, r'^KATLANS_VERSION\s*=\s*"([^"]+)"'),
+            grab(os.path.join(REF_DIR, "klc.kl"), r'^klc_version\s*=\s*"([^"]+)"'))
 
 
 def run_ref_emit_raw(path):
@@ -403,51 +425,159 @@ def stage3_kgen(files):
     return mismatched
 
 
-def stage4_diff(files):
-    """Legacy stage: a fully self-hosted `klc` binary vs the reference."""
-    klc = find_klc()
-    if not klc:
-        print(f"\n{CYAN}== Stage 4: self-hosted compiler (klc) =={RESET}")
-        print(f"  {CYAN}SKIPPED{RESET} - the Katlans-written compiler "
-              f"does not exist yet ({os.path.relpath(REF_DIR, PROJECT)}).")
-        print("          Implement it in Katlans, then this job starts "
-              "diffing it against the Python reference.")
+def stage4_klc(files):
+    """The self-hosted compiler must match the reference byte for byte.
+
+    Builds klc.kl, diffs tokens/astdump/emit over the corpus and every
+    generated case, enforces the version sync, checks the dispatcher's
+    exit codes, and smoke-tests build/run on hello.kl.
+    """
+    print(f"\n{CYAN}== Stage 4: self-hosted compiler (klc) vs reference =={RESET}")
+    klc_src = os.path.join(REF_DIR, "klc.kl")
+    if not os.path.exists(klc_src):
+        print(f"  {CYAN}SKIPPED{RESET} - {os.path.relpath(klc_src, PROJECT)} "
+              f"does not exist yet.")
         return []
 
-    out_dir = os.path.join(BUILD_DIR, "c-diff")
-    if os.path.exists(out_dir):
-        shutil.rmtree(out_dir)
-    os.makedirs(out_dir)
+    klc = build_tool("klc")
+    if not klc:
+        # build_tool already printed the compiler errors; a klc that does
+        # not build is a hard failure now that klc.kl exists.
+        return ["klc.kl"]
+
+    # The exact string RUNTIME_PATH has in katlans.py: klc embeds it
+    # verbatim in #include, so anything else would diff on that line.
+    runtime = os.path.join(ROOT, "runtime", "katlans.h")
+
+    # build_tool() re-created BUILD_DIR, so regenerate every case here.
+    case_dir = os.path.join(BUILD_DIR, "cases")
+    os.makedirs(case_dir, exist_ok=True)
+    cases = list(files)
+    for name, src in {**EDGE_CASES, **PARSE_ERROR_CASES,
+                      **CODEGEN_ERROR_CASES}.items():
+        p = os.path.join(case_dir, name)
+        with open(p, "w", encoding="utf-8", newline="") as fh:
+            fh.write(src)
+        cases.append(p)
+    # A path that does not exist: the reference reports it and so must klc.
+    cases.append(os.path.join(case_dir, "definitely-not-here.kl"))
+    # klc_read mirrors _read including the .kl-extension warning, which the
+    # stage 1-3 tools omit -- so this case is stage 4's alone.
+    warn = os.path.join(case_dir, "warn_notkl.txt")
+    with open(warn, "w", encoding="utf-8", newline="") as fh:
+        fh.write('display "hi" ::\n')
+    cases.append(warn)
 
     mismatched = []
-    for f in files:
-        name = os.path.relpath(f, ROOT)
-        ok_ref, ref_c = emit(f)
-        if not ok_ref:
-            print(f"  {RED}FAIL{RESET} {name}: reference compiler failed")
-            mismatched.append(name)
-            continue
+    subs = (("tokens", run_ref_tokens, None),
+            ("astdump", run_ref_ast, None),
+            ("emit", run_ref_emit_raw, runtime))
+    for sub, ref_runner, rt in subs:
+        for f in cases:
+            name = os.path.relpath(f, ROOT)
+            try:
+                ref_out, ref_rc = ref_runner(f)
+                klc_out, klc_rc = run_klc(klc, sub, f, rt)
+            except subprocess.TimeoutExpired:
+                print(f"  {RED}FAIL{RESET} {sub} {name}: timed out")
+                mismatched.append(f"{sub} {name}")
+                continue
 
-        r = subprocess.run(klc + ["emit", f], capture_output=True, text=True,
-                           timeout=90, cwd=PROJECT)
-        if r.returncode != 0:
-            print(f"  {RED}FAIL{RESET} {name}: self-hosted compiler failed")
-            print(f"        | {(r.stderr.strip() or r.stdout.strip())[:400]}")
-            mismatched.append(name)
-            continue
+            # The reference prints use-not-found paths through
+            # os.path.normcase; k_fjoin joins with '/'.  Nothing else in
+            # any of the three outputs contains "(resolved: ...)".
+            ref_out = _norm_resolved(ref_out)
+            klc_out = _norm_resolved(klc_out)
+            if ref_out == klc_out and ref_rc == klc_rc:
+                print(f"  {GREEN}OK{RESET}   {sub} {name}  identical "
+                      f"(exit {ref_rc})")
+            else:
+                print(f"  {RED}DIFF{RESET} {sub} {name}  "
+                      f"(ref exit {ref_rc}, klc exit {klc_rc})")
+                for d in _first_diffs(ref_out, klc_out, label="klc"):
+                    print(f"        | {d}")
+                mismatched.append(f"{sub} {name}")
 
-        if r.stdout.strip() == ref_c:
-            print(f"  {GREEN}OK{RESET}   {name}  identical C from both compilers")
+    # Version sync: klc.kl hardcodes what `klc version` prints while the
+    # reference reads KATLANS_VERSION -- drift would ship two versions.
+    ref_ver, klc_ver = _klc_versions()
+    r = subprocess.run([klc, "version"], capture_output=True, timeout=60,
+                       cwd=PROJECT)
+    run_ver = r.stdout.decode("utf-8", "replace").strip()
+    if ref_ver and klc_ver == ref_ver and run_ver == ref_ver \
+            and r.returncode == 0:
+        print(f"  {GREEN}OK{RESET}   version  {ref_ver}  "
+              f"(katlans.py == klc.kl == `klc version`)")
+    else:
+        print(f"  {RED}DIFF{RESET} version  katlans.py={ref_ver!r} "
+              f"klc.kl={klc_ver!r} `klc version`={run_ver!r} "
+              f"(exit {r.returncode})")
+        mismatched.append("version")
+
+    # Dispatcher exit codes mirror argparse: 0 for no arguments, 2 for an
+    # unknown command or a missing file argument.  argparse writes its
+    # usage to stderr, so only the codes are comparable.
+    usage_checks = [([klc], 0), ([klc, "bogus"], 2), ([klc, "tokens"], 2),
+                    ([klc, "astdump"], 2), ([klc, "emit"], 2),
+                    ([klc, "build"], 2), ([klc, "run"], 2)]
+    for argv, want in usage_checks:
+        r = subprocess.run(argv, capture_output=True, timeout=60, cwd=PROJECT)
+        label = "klc " + " ".join(argv[1:])
+        if r.returncode == want:
+            print(f"  {GREEN}OK{RESET}   exit {want}  {label}")
         else:
-            print(f"  {RED}DIFF{RESET} {name}")
-            with open(os.path.join(out_dir, name + ".ref.c"), "w",
-                      encoding="utf-8") as fh:
-                fh.write(ref_c)
-            with open(os.path.join(out_dir, name + ".klc.c"), "w",
-                      encoding="utf-8") as fh:
-                fh.write(r.stdout)
-            mismatched.append(name)
+            print(f"  {RED}DIFF{RESET} exit {want} expected, got "
+                  f"{r.returncode}  {label}")
+            mismatched.append(f"exit {label}")
+
+    mismatched += stage4_smoke(klc, runtime)
     return mismatched
+
+
+def stage4_smoke(klc, runtime):
+    """`klc build` / `klc run` must behave like the reference on hello.kl."""
+    hello = os.path.join(ROOT, "hello.kl")
+    out = os.path.join(BUILD_DIR,
+                       "hello_smoke" + (".exe" if os.name == "nt" else ""))
+    # hello.kl uses ask<...>: feed every run the same stdin so outputs
+    # are deterministic (the reference inherits stdin, klc forwards it).
+    feed = b"Tester\n"
+    bad = []
+
+    def run(cmd):
+        r = subprocess.run(cmd, capture_output=True, cwd=PROJECT, env=REF_ENV,
+                           input=feed, timeout=300)
+        return r.stdout, r.returncode
+
+    def report(label, ref, got, extra=""):
+        if ref == got:
+            print(f"  {GREEN}OK{RESET}   {label}  identical "
+                  f"(exit {ref[1]}){extra}")
+        else:
+            print(f"  {RED}DIFF{RESET} {label}  "
+                  f"(ref exit {ref[1]}, klc exit {got[1]}){extra}")
+            for d in _first_diffs(ref[0], got[0], label="klc"):
+                print(f"        | {d}")
+            bad.append(label)
+
+    if os.path.exists(out):
+        os.remove(out)
+    ref_build = run([sys.executable, KL, "build", hello, "-o", out])
+    if os.path.exists(out):
+        os.remove(out)
+    klc_build = run([klc, "build", hello, "-o", out, "--runtime", runtime])
+    report("build smoke", ref_build, klc_build)
+
+    ref_run = run([sys.executable, KL, "run", hello])
+    if os.path.exists(out):
+        report("built binary", ref_run, run([out]))
+    else:
+        print(f"  {RED}FAIL{RESET} built binary missing after klc build")
+        bad.append("built binary")
+
+    report("run smoke", ref_run,
+           run([klc, "run", hello, "--runtime", runtime]))
+    return bad
 
 
 def main():
@@ -476,9 +606,9 @@ def main():
 
     comp_bad = stage3_kgen(files)
 
-    legacy_bad = stage4_diff(files)
+    klc_bad = stage4_klc(files)
 
-    failed = bad + lex_bad + parse_bad + comp_bad + legacy_bad
+    failed = bad + lex_bad + parse_bad + comp_bad + klc_bad
     if failed:
         print(f"\n{RED}FAILED{RESET}: {', '.join(sorted(set(failed)))}")
         return 1

@@ -1,0 +1,142 @@
+~ ---------------------------------------------------------------------------
+~  dump.kl -- the canonical AST dump, written in Katlans (shared module).
+~
+~  kparse.kl (the astdump driver) and klc.kl (the unified CLI) both `use`
+~  this file.  It walks a parsed AST and reproduces exactly what
+~  `python files/katlans.py astdump <file>` prints, byte for byte, so
+~  files/bootstrap_check.py can diff the two.
+~
+~  st carries "schema" (kind -> "field:CODE,..."), "out" (line buffer) and
+~  "nlines".  Codes: S str, I int, F float, B bool, N node-or-None, L list.
+~
+~  Reference: files/katlans.py cmd_astdump
+~ ---------------------------------------------------------------------------
+use "lex.kl" ::
+
+~ ---------------------------------------------------------------------------
+~  The canonical dump (mirrors cmd_astdump in files/katlans.py).
+~  st carries "schema" (kind -> "field:CODE,...") and "out" (line buffer).
+~  Codes: S str, I int, F float, B bool, N node-or-None, L list.
+~ ---------------------------------------------------------------------------
+
+fxn dec <kpad> <ind> |>
+    out = "" ::
+    i = 0 ::
+    denta i < ind * 2 |>
+        out = out ++ " " ::
+        i = i + 1 ::
+    <|::
+    return out ::
+<|::
+
+~ Displaying each line directly keeps this O(total): accumulating into st
+~ with `out ++ "\n" ++ s` re-copies every previous line on every call and
+~ turns a 500 KB AST dump into minutes of string copying.
+fxn dec <kaddline> <st, s> |>
+    display s ::
+    Aset(st, "nlines", Aget(st, "nlines") + 1) ::
+<|::
+
+~ Python repr() of a scalar dump value.
+fxn dec <ksc> <v> |>
+    tv = type(v) ::
+    if tv == "str" |>
+        return fxn krepr <v> ::
+    <|::
+    elif tv == "int" |>
+        return S(v) ::
+    <|::
+    elif tv == "flt" |>
+        return fxn kfmtf <v> ::
+    <|::
+    elif tv == "bool" |>
+        if v |>
+            return "True" ::
+        <|::
+        else |>
+            return "False" ::
+        <|::
+    <|::
+    return "None" ::
+<|::
+
+fxn dec <kdumpv> <v, ind, st> |>
+    pad = fxn kpad <ind> ::
+    tv = type(v) ::
+    if tv == "ad" |>
+        fxn kdumpnode <v, ind, st> ::
+        return ::
+    <|::
+    if tv == "lt" |>
+        if Llen(v) == 0 |>
+            fxn kaddline <st, pad ++ "[]"> ::
+        <|::
+        else |>
+            fxn kaddline <st, pad ++ "["> ::
+            i = 0 ::
+            n = Llen(v) ::
+            denta i < n |>
+                fxn kdumpv <Lget(v, i), ind + 1, st> ::
+                i = i + 1 ::
+            <|::
+            fxn kaddline <st, pad ++ "]"> ::
+        <|::
+        return ::
+    <|::
+    fxn kaddline <st, pad ++ fxn ksc <v>> ::
+<|::
+
+fxn dec <kdumpf> <name, v, code, ind, st> |>
+    pad = fxn kpad <ind> ::
+    tv = type(v) ::
+    if code == "N" |>
+        if tv == "ad" |>
+            fxn kaddline <st, pad ++ name ++ ":"> ::
+            fxn kdumpnode <v, ind + 1, st> ::
+        <|::
+        else |>
+            fxn kaddline <st, pad ++ name ++ ": None"> ::
+        <|::
+        return ::
+    <|::
+    if code == "L" |>
+        if Llen(v) == 0 |>
+            fxn kaddline <st, pad ++ name ++ ": []"> ::
+        <|::
+        else |>
+            fxn kaddline <st, pad ++ name ++ ": ["> ::
+            i = 0 ::
+            n = Llen(v) ::
+            denta i < n |>
+                fxn kdumpv <Lget(v, i), ind + 1, st> ::
+                i = i + 1 ::
+            <|::
+            fxn kaddline <st, pad ++ "]"> ::
+        <|::
+        return ::
+    <|::
+    fxn kaddline <st, pad ++ name ++ ": " ++ fxn ksc <v>> ::
+<|::
+
+fxn dec <kdumpnode> <n, ind, st> |>
+    pad = fxn kpad <ind> ::
+    kind = Aget(n, "kind") ::
+    line = Aget(n, "line") ::
+    col = Aget(n, "col") ::
+    fxn kaddline <st, pad ++ kind ++ " " ++ S(line) ++ ":" ++ S(col)> ::
+    sch = Aget(st, "schema") ::
+    spec = Aget(sch, kind) ::
+    if type(spec) == "void" |>
+        return ::
+    <|::
+    parts = Schop(spec, ",") ::
+    i = 0 ::
+    np = Llen(parts) ::
+    denta i < np |>
+        kv = Schop(Lget(parts, i), ":") ::
+        fname2 = Lget(kv, 0) ::
+        code = Lget(kv, 1) ::
+        fxn kdumpf <fname2, Aget(n, fname2), code, ind + 1, st> ::
+        i = i + 1 ::
+    <|::
+<|::

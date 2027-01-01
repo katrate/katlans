@@ -1,0 +1,666 @@
+~ ---------------------------------------------------------------------------
+~  klc.kl -- the Katlans compiler driver, written in Katlans.
+~
+~  Stage 4 of the self-hosting bootstrap: one binary exposing the same
+~  subcommands as files/katlans.py (tokens, astdump, emit, build, run) plus
+~  `version`, so Katlans can compile and run itself end to end.
+~
+~  Nothing here re-implements the language: lex.kl lexes, parse.kl parses,
+~  dump.kl dumps the AST, gen.kl emits C.  This file only reads arguments,
+~  dispatches, and drives those modules exactly the way files/katlans.py
+~  drives its Python counterparts.
+~
+~  Reference: files/katlans.py (cmd_tokens, cmd_astdump, cmd_emit,
+~  cmd_build, cmd_run, _read, main) and files/src/compiler.py (gcc argv)
+~ ---------------------------------------------------------------------------
+
+use "parse.kl" ::
+use "dump.kl" ::
+use "gen.kl" ::
+
+~ Must match KATLANS_VERSION in files/katlans.py: stage 4 of
+~ files/bootstrap_check.py fails when the two drift apart.
+klc_version = "1.12" ::
+
+klc_usage = "usage: klc <tokens|astdump|emit|build|run|version> [options]\n       klc <tokens|astdump|emit|build|run> <file.kl> [--runtime <path>] [-o <out>]" ::
+
+~ ---------------------------------------------------------------------------
+~  files/katlans.py _read: existence check, .kl-extension warning, then the
+~  source.  Returns { src, fname } so every branch drives the pipeline the
+~  same way the reference commands do.  Colours only on a tty, exactly like
+~  Python's _col().
+~ ---------------------------------------------------------------------------
+fxn dec <klc_read> <path> |>
+    if !&fexists(path) |>
+        head = "[Error]" ::
+        if istty() |>
+            head = chr(27) ++ "[31m" ++ head ++ chr(27) ++ "[0m" ::
+        <|::
+        display head ++ " File not found: " ++ path ::
+        exit(1) ::
+    <|::
+    if fext(path) =\ ".kl" |>
+        head = "[Warning]" ::
+        if istty() |>
+            head = chr(27) ++ "[33m" ++ head ++ chr(27) ++ "[0m" ::
+        <|::
+        display head ++ " File does not have .kl extension: " ++ path ::
+    <|::
+    s2 = fread(path) ::
+    nm = fbase(path) ::
+    ad rd = { "src", s2 }; { "fname", nm } ::
+    return rd ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Runtime header for the emit/build/run branches, resolved like this:
+~    1. --runtime <path>   (the same string stage 3 passes kgen, so the
+~                          #include line is byte-identical to Python's)
+~    2. KATLANS_RUNTIME    (environment override)
+~    3. discovery          (runtime/ or files/runtime/ from the cwd)
+~  Resolved unconditionally: only those three branches read `rt`, and the
+~  two stat() calls cost nothing next to a gcc invocation.
+~ ---------------------------------------------------------------------------
+rt = cliopt("--runtime", "") ::
+if rt == "" |>
+    rt = osget("KATLANS_RUNTIME") ::
+    if type(rt) == "void" |>
+        rt = "" ::
+    <|::
+<|::
+if rt == "" |>
+    cand = "runtime" ++ "/" ++ "katlans.h" ::
+    if !&fexists(cand) |>
+        cand = "files" ++ "/" ++ "runtime" ++ "/" ++ "katlans.h" ::
+    <|::
+    rt = ospwd() ++ "/" ++ cand ::
+<|::
+
+args = cliargs() ::
+cmd = "" ::
+if Llen(args) > 0 |>
+    cmd = args[0] ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  Dispatcher.  Blocks (not functions) see the top-level variables, so each
+~  branch body lives at block scope and may read kwmap/bmap/vmap/rt/kb*.
+~  Exit codes mirror argparse: no args -> usage + 0, unknown command or a
+~  missing file argument -> usage + 2 (argparse writes its own usage to
+~  stderr, which the bootstrap diffs exclude; only the code is compared).
+~ ---------------------------------------------------------------------------
+if Llen(args) == 0 |>
+    display klc_usage ::
+    exit(0) ::
+<|::
+elif cmd == "tokens" |>
+    if Llen(args) < 2 |>
+        display klc_usage ::
+        exit(2) ::
+    <|::
+    path = args[1] ::
+    rd = fxn klc_read <path> ::
+    src = Aget(rd, "src") ::
+    fname = Aget(rd, "fname") ::
+    ad st = { "src", src }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", fname } ::
+
+    fxn klex <st, kwmap> ::
+
+    ~ Same output as files/katlans.py cmd_tokens via klex.kl: one display
+    ~ per token (joining first re-copies the buffer per token, O(total^2)).
+    toks = Aget(st, "toks") ::
+    n = Llen(toks) ::
+    if n == 0 |>
+        display "" ::
+    <|::
+    else |>
+        i = 0 ::
+        denta i < n |>
+            t = Lget(toks, i) ::
+            display "Token(" ++ Aget(t, "type") ++ ", " ++ fxn kvalrepr <t> ++ ", " ++ S(Aget(t, "line")) ++ ":" ++ S(Aget(t, "col")) ++ ")" ::
+            i = i + 1 ::
+        <|::
+    <|::
+<|::
+elif cmd == "astdump" |>
+    if Llen(args) < 2 |>
+        display klc_usage ::
+        exit(2) ::
+    <|::
+    path = args[1] ::
+    rd = fxn klc_read <path> ::
+    src = Aget(rd, "src") ::
+    fname = Aget(rd, "fname") ::
+    ad st = { "src", src }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", fname }; { "source", src } ::
+
+    fxn klex <st, kwmap> ::
+
+    Aset(st, "pos", 0) ::
+    Aset(st, "angle_depth", 0) ::
+    Aset(st, "kw", kwmap) ::
+
+    ~ Python builds line starts lazily as splitlines(keepends=True) offsets;
+    ~ recording the offset after every \n gives the same values (CRLF included).
+    lt ls = 0 ::
+    Lclear(ls) ::
+    Ladd(ls, 0) ::
+    i = 0 ::
+    n = Slen(src) ::
+    denta i < n |>
+        if src[i] == "\n" |>
+            Ladd(ls, i + 1) ::
+        <|::
+        i = i + 1 ::
+    <|::
+    Aset(st, "line_starts", ls) ::
+
+    ad schema =
+        { "Program", "body:L" }
+        ; { "IntLiteral", "value:I" }
+        ; { "FltLiteral", "value:F" }
+        ; { "StrLiteral", "value:S" }
+        ; { "BoolLiteral", "value:B" }
+        ; { "TemplateString", "parts:L" }
+        ; { "Identifier", "name:S" }
+        ; { "MemberAccess", "obj:N,member:S" }
+        ; { "IndexAccess", "obj:N,index:N,end:N,step:N" }
+        ; { "VarDecl", "dtype:S,name:S,value:N" }
+        ; { "Assignment", "target:N,value:N" }
+        ; { "BinOp", "op:S,left:N,right:N" }
+        ; { "UnaryOp", "op:S,operand:N" }
+        ; { "ListLiteral", "elements:L" }
+        ; { "TupleLiteral", "elements:L" }
+        ; { "DictLiteral", "pairs:L" }
+        ; { "DisplayStmt", "value:N" }
+        ; { "AskExpr", "prompt:N" }
+        ; { "IfStmt", "condition:N,then_body:L,elif_clauses:L,else_body:L" }
+        ; { "ForRangeStmt", "var:S,start:N,end:N,step:N,body:L" }
+        ; { "ForEachStmt", "var:S,iterable:N,body:L" }
+        ; { "WhileStmt", "condition:N,body:L" }
+        ; { "ReturnStmt", "values:L" }
+        ; { "FuncDecl", "name:S,params:L,out_params:L,body:L,is_async:B" }
+        ; { "FuncCall", "name:S,args:L,obj:N" }
+        ; { "BuiltinCall", "func:S,args:L,text:S" }
+        ; { "ClassDecl", "name:S,parent:S,borrows:L,body:L" }
+        ; { "ClassInstantiate", "cls_name:S,var_name:S,args:L" }
+        ; { "TestDecl", "name:S,body:L" }
+        ; { "UseStmt", "filepath:S,body:L" }
+        ; { "TryCatch", "try_body:L,error_var:S,catch_body:L" }
+        ::
+    Aset(st, "schema", schema) ::
+    Aset(st, "out", "") ::
+    Aset(st, "nlines", 0) ::
+
+    prog = fxn kparse <st> ::
+    fxn kdumpnode <prog, 0, st> ::
+    if Aget(st, "nlines") == 0 |>
+        display "" ::
+    <|::
+<|::
+elif cmd == "emit" |>
+    if Llen(args) < 2 |>
+        display klc_usage ::
+        exit(2) ::
+    <|::
+    path = args[1] ::
+    rd = fxn klc_read <path> ::
+    src = Aget(rd, "src") ::
+    fname = Aget(rd, "fname") ::
+    root = fdir(path) ::
+    runtime = rt ::
+
+    lt outl = 0 ::
+    Lclear(outl) ::
+    lt funcs = 0 ::
+    Lclear(funcs) ::
+    lt classes = 0 ::
+    Lclear(classes) ::
+    lt fwds = 0 ::
+    Lclear(fwds) ::
+    lt incl = 0 ::
+    Lclear(incl) ::
+    lt d0 = 0 ::
+    Lclear(d0) ::
+    lt decl = 0 ::
+    Lclear(decl) ::
+    Ladd(decl, d0) ::
+    ad ctypes = { "", "" } ::
+
+    ad g =
+        { "out", outl }
+        ; { "indent", 0 }
+        ; { "funcs", funcs }
+        ; { "classes", classes }
+        ; { "fwds", fwds }
+        ; { "included", incl }
+        ; { "ctypes", ctypes }
+        ; { "declared", decl }
+        ; { "runtime", runtime }
+        ; { "fname", fname }
+        ; { "root", root }
+        ; { "kw", kwmap }
+        ; { "bmap", bmap }
+        ; { "vmap", vmap }
+        ::
+
+    ad st = { "src", src }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", fname }; { "source", src } ::
+
+    fxn klex <st, kwmap> ::
+
+    Aset(st, "pos", 0) ::
+    Aset(st, "angle_depth", 0) ::
+    Aset(st, "kw", kwmap) ::
+
+    lt ls = 0 ::
+    Lclear(ls) ::
+    Ladd(ls, 0) ::
+    i = 0 ::
+    n = Slen(src) ::
+    denta i < n |>
+        if src[i] == "\n" |>
+            Ladd(ls, i + 1) ::
+        <|::
+        i = i + 1 ::
+    <|::
+    Aset(st, "line_starts", ls) ::
+
+    prog = fxn kparse <st> ::
+
+    fxn kgen_program <g, prog> ::
+
+    ~ Display the emitted C one line at a time: joining first would re-copy
+    ~ the whole buffer on every line (O(total^2)).  One display per line
+    ~ yields the same bytes as kjoin(lines, "\n") + a single display.
+    gout = Aget(g, "out") ::
+    gn = Llen(gout) ::
+    if gn == 0 |>
+        display "" ::
+    <|::
+    else |>
+        gi = 0 ::
+        denta gi < gn |>
+            display Lget(gout, gi) ::
+            gi = gi + 1 ::
+        <|::
+    <|::
+<|::
+elif cmd == "build" |>
+    if Llen(args) < 2 |>
+        display klc_usage ::
+        exit(2) ::
+    <|::
+    ~ Manual scan instead of argparse: skip option/value pairs, take the
+    ~ first positional as the file, reject a missing or doubled file the
+    ~ way argparse rejects it (usage + exit 2).
+    file = "" ::
+    nfile = 0 ::
+    out = "" ::
+    i = 1 ::
+    nargs = Llen(args) ::
+    denta i < nargs |>
+        a = Lget(args, i) ::
+        if a == "-o" |>
+            i = i + 1 ::
+            if i < nargs |>
+                out = Lget(args, i) ::
+            <|::
+        <|::
+        elif a == "--output" |>
+            i = i + 1 ::
+            if i < nargs |>
+                out = Lget(args, i) ::
+            <|::
+        <|::
+        elif a == "--runtime" |>
+            i = i + 1 ::
+        <|::
+        elif nfile == 0 |>
+            nfile = 1 ::
+            file = a ::
+        <|::
+        i = i + 1 ::
+    <|::
+    if nfile =\ 1 |>
+        display klc_usage ::
+        exit(2) ::
+    <|::
+
+    ~ Default output name, exactly like cmd_build: basename with ".kl"
+    ~ swapped for ".exe" on Windows (Sremsuffix == str.replace for every
+    ~ single-suffix name; a double-.kl name would differ and none exist).
+    if out == "" |>
+        out = Sremsuffix(fbase(file), ".kl") ::
+        if Aget(ossys(), "os") == "Windows" |>
+            out = out ++ ".exe" ::
+        <|::
+    <|::
+
+    rd = fxn klc_read <file> ::
+    src = Aget(rd, "src") ::
+    fname = Aget(rd, "fname") ::
+    root = fdir(file) ::
+    runtime = rt ::
+
+    lt outl = 0 ::
+    Lclear(outl) ::
+    lt funcs = 0 ::
+    Lclear(funcs) ::
+    lt classes = 0 ::
+    Lclear(classes) ::
+    lt fwds = 0 ::
+    Lclear(fwds) ::
+    lt incl = 0 ::
+    Lclear(incl) ::
+    lt d0 = 0 ::
+    Lclear(d0) ::
+    lt decl = 0 ::
+    Lclear(decl) ::
+    Ladd(decl, d0) ::
+    ad ctypes = { "", "" } ::
+
+    ad g =
+        { "out", outl }
+        ; { "indent", 0 }
+        ; { "funcs", funcs }
+        ; { "classes", classes }
+        ; { "fwds", fwds }
+        ; { "included", incl }
+        ; { "ctypes", ctypes }
+        ; { "declared", decl }
+        ; { "runtime", runtime }
+        ; { "fname", fname }
+        ; { "root", root }
+        ; { "kw", kwmap }
+        ; { "bmap", bmap }
+        ; { "vmap", vmap }
+        ::
+
+    ad st = { "src", src }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", fname }; { "source", src } ::
+
+    fxn klex <st, kwmap> ::
+
+    Aset(st, "pos", 0) ::
+    Aset(st, "angle_depth", 0) ::
+    Aset(st, "kw", kwmap) ::
+
+    lt ls = 0 ::
+    Lclear(ls) ::
+    Ladd(ls, 0) ::
+    i = 0 ::
+    n = Slen(src) ::
+    denta i < n |>
+        if src[i] == "\n" |>
+            Ladd(ls, i + 1) ::
+        <|::
+        i = i + 1 ::
+    <|::
+    Aset(st, "line_starts", ls) ::
+
+    prog = fxn kparse <st> ::
+
+    fxn kgen_program <g, prog> ::
+
+    csrc = fxn kjoin <Aget(g, "out"), "\n"> ::
+
+    ~ Temp .c file where Python uses NamedTemporaryFile(suffix=".c").
+    tmpd = osget("TEMP") ::
+    if type(tmpd) == "void" |>
+        tmpd = "" ::
+    <|::
+    if tmpd == "" |>
+        tmpd = osget("TMP") ::
+        if type(tmpd) == "void" |>
+            tmpd = "" ::
+        <|::
+    <|::
+    if tmpd == "" |>
+        tmpd = "/tmp" ::
+        if !&fexists(tmpd) |>
+            tmpd = "." ::
+        <|::
+    <|::
+    cfile = tmpd ++ "/" ++ "klc_" ++ cruuid() ++ ".c" ::
+    fwrite(cfile, csrc) ::
+
+    ~ gcc from PATH first, else the cached WinLibs toolchain, exactly like
+    ~ compiler.py _find_gcc (minus the clang/cc candidates).  osrun returns
+    ~ a nonzero code when the command is not found.
+    gcc = "gcc" ::
+    chk = osrun("gcc --version") ::
+    if Aget(chk, "code") =\ 0 |>
+        gcc = Aget(ossys(), "home") ++ "/.katlans/mingw64/bin/gcc.exe" ::
+        if !&fexists(gcc) |>
+            gcc = "" ::
+        <|::
+    <|::
+    if gcc == "" |>
+        head = "[i]" ::
+        if istty() |>
+            head = chr(27) ++ "[33m" ++ head ++ chr(27) ++ "[0m" ::
+        <|::
+        if Aget(ossys(), "os") == "Windows" |>
+            display "  " ++ head ++ " Could not auto-install MinGW." ::
+            display "  Install manually: winget install BrechtSanders.WinLibs.MCF.UCRT" ::
+        <|::
+        else |>
+            display "  " ++ head ++ " Install GCC: sudo apt install gcc  (or your distro's equivalent)" ::
+        <|::
+        exit(1) ::
+    <|::
+
+    ~ Compiler.compile's argv verbatim; paths are quoted because osrun
+    ~ runs the command through the shell (subprocess.run does not).
+    rtdir = fdir(rt) ::
+    gcmd = gcc ++ " \"" ++ cfile ++ "\" -o \"" ++ out ++ "\" -I\"" ++ rtdir ++ "\" -lm -O2 -Wall -Wno-unused-variable -Wno-unused-value -Wno-implicit-function-declaration" ::
+    if Aget(ossys(), "os") == "Windows" |>
+        gcmd = gcmd ++ " -lws2_32 -lcomctl32 -lgdi32" ::
+    <|::
+    else |>
+        gcmd = gcmd ++ " -lncurses" ::
+    <|::
+    res = osrun(gcmd) ::
+    fdel(cfile) ::
+
+    if Aget(res, "code") == 0 |>
+        head = "OK Built:" ::
+        if istty() |>
+            head = chr(27) ++ "[32m" ++ head ++ chr(27) ++ "[0m" ::
+        <|::
+        display head ++ " " ++ out ::
+    <|::
+    else |>
+        head = "[Compile Error]" ::
+        if istty() |>
+            head = chr(27) ++ "[31m" ++ head ++ chr(27) ++ "[0m" ::
+        <|::
+        display head ::
+        display Aget(res, "err") ::
+        exit(1) ::
+    <|::
+<|::
+elif cmd == "run" |>
+    if Llen(args) < 2 |>
+        display klc_usage ::
+        exit(2) ::
+    <|::
+    path = args[1] ::
+    rd = fxn klc_read <path> ::
+    src = Aget(rd, "src") ::
+    fname = Aget(rd, "fname") ::
+    root = fdir(path) ::
+    runtime = rt ::
+
+    lt outl = 0 ::
+    Lclear(outl) ::
+    lt funcs = 0 ::
+    Lclear(funcs) ::
+    lt classes = 0 ::
+    Lclear(classes) ::
+    lt fwds = 0 ::
+    Lclear(fwds) ::
+    lt incl = 0 ::
+    Lclear(incl) ::
+    lt d0 = 0 ::
+    Lclear(d0) ::
+    lt decl = 0 ::
+    Lclear(decl) ::
+    Ladd(decl, d0) ::
+    ad ctypes = { "", "" } ::
+
+    ad g =
+        { "out", outl }
+        ; { "indent", 0 }
+        ; { "funcs", funcs }
+        ; { "classes", classes }
+        ; { "fwds", fwds }
+        ; { "included", incl }
+        ; { "ctypes", ctypes }
+        ; { "declared", decl }
+        ; { "runtime", runtime }
+        ; { "fname", fname }
+        ; { "root", root }
+        ; { "kw", kwmap }
+        ; { "bmap", bmap }
+        ; { "vmap", vmap }
+        ::
+
+    ad st = { "src", src }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", fname }; { "source", src } ::
+
+    fxn klex <st, kwmap> ::
+
+    Aset(st, "pos", 0) ::
+    Aset(st, "angle_depth", 0) ::
+    Aset(st, "kw", kwmap) ::
+
+    lt ls = 0 ::
+    Lclear(ls) ::
+    Ladd(ls, 0) ::
+    i = 0 ::
+    n = Slen(src) ::
+    denta i < n |>
+        if src[i] == "\n" |>
+            Ladd(ls, i + 1) ::
+        <|::
+        i = i + 1 ::
+    <|::
+    Aset(st, "line_starts", ls) ::
+
+    prog = fxn kparse <st> ::
+
+    fxn kgen_program <g, prog> ::
+
+    csrc = fxn kjoin <Aget(g, "out"), "\n"> ::
+
+    tmpd = osget("TEMP") ::
+    if type(tmpd) == "void" |>
+        tmpd = "" ::
+    <|::
+    if tmpd == "" |>
+        tmpd = osget("TMP") ::
+        if type(tmpd) == "void" |>
+            tmpd = "" ::
+        <|::
+    <|::
+    if tmpd == "" |>
+        tmpd = "/tmp" ::
+        if !&fexists(tmpd) |>
+            tmpd = "." ::
+        <|::
+    <|::
+    cfile = tmpd ++ "/" ++ "klc_" ++ cruuid() ++ ".c" ::
+    fwrite(cfile, csrc) ::
+
+    gcc = "gcc" ::
+    chk = osrun("gcc --version") ::
+    if Aget(chk, "code") =\ 0 |>
+        gcc = Aget(ossys(), "home") ++ "/.katlans/mingw64/bin/gcc.exe" ::
+        if !&fexists(gcc) |>
+            gcc = "" ::
+        <|::
+    <|::
+    if gcc == "" |>
+        head = "[i]" ::
+        if istty() |>
+            head = chr(27) ++ "[33m" ++ head ++ chr(27) ++ "[0m" ::
+        <|::
+        if Aget(ossys(), "os") == "Windows" |>
+            display "  " ++ head ++ " Could not auto-install MinGW." ::
+            display "  Install manually: winget install BrechtSanders.WinLibs.MCF.UCRT" ::
+        <|::
+        else |>
+            display "  " ++ head ++ " Install GCC: sudo apt install gcc  (or your distro's equivalent)" ::
+        <|::
+        exit(1) ::
+    <|::
+
+    ~ cmd_run compiles straight to a temp binary (suffix ".exe" on Windows).
+    binext = "" ::
+    if Aget(ossys(), "os") == "Windows" |>
+        binext = ".exe" ::
+    <|::
+    bin = tmpd ++ "/" ++ "klc_" ++ cruuid() ++ binext ::
+
+    rtdir = fdir(rt) ::
+    gcmd = gcc ++ " \"" ++ cfile ++ "\" -o \"" ++ bin ++ "\" -I\"" ++ rtdir ++ "\" -lm -O2 -Wall -Wno-unused-variable -Wno-unused-value -Wno-implicit-function-declaration" ::
+    if Aget(ossys(), "os") == "Windows" |>
+        gcmd = gcmd ++ " -lws2_32 -lcomctl32 -lgdi32" ::
+    <|::
+    else |>
+        gcmd = gcmd ++ " -lncurses" ::
+    <|::
+    cres = osrun(gcmd) ::
+    fdel(cfile) ::
+    if Aget(cres, "code") =\ 0 |>
+        head = "[Compile Error]" ::
+        if istty() |>
+            head = chr(27) ++ "[31m" ++ head ++ chr(27) ++ "[0m" ::
+        <|::
+        display head ::
+        display Aget(cres, "err") ::
+        exit(1) ::
+    <|::
+
+    ~ Python inherits the child's stdout/stderr and exits with its code.
+    ~ There is no stderr builtin, so the child's stderr is forwarded to
+    ~ stdout here (documented klc limitation; the bootstrap smoke test
+    ~ uses a program that writes stdout only).
+    child = osrun("\"" ++ bin ++ "\"") ::
+    fdel(bin) ::
+
+    cout = Aget(child, "out") ::
+    ~ The child's text-mode stdout ends lines with "\r\n".  display writes
+    ~ through this process's text mode too, which would translate every
+    ~ "\n" into "\r\n" and double the "\r"s already there -- normalise to
+    ~ "\n" first, then drop the final newline so display restores it.
+    cout = fxn krep <cout, "\r\n", "\n"> ::
+    cn = Slen(cout) ::
+    if cn > 0 |>
+        if cout[cn - 1] == "\n" |>
+            cout = fxn ksl <cout, 0, cn - 1> ::
+        <|::
+    <|::
+    if Slen(cout) > 0 |>
+        display cout ::
+    <|::
+
+    cerr = Aget(child, "err") ::
+    cerr = fxn krep <cerr, "\r\n", "\n"> ::
+    en = Slen(cerr) ::
+    if en > 0 |>
+        if cerr[en - 1] == "\n" |>
+            cerr = fxn ksl <cerr, 0, en - 1> ::
+        <|::
+    <|::
+    if Slen(cerr) > 0 |>
+        display cerr ::
+    <|::
+
+    exit(Aget(child, "code")) ::
+<|::
+elif cmd == "version" |>
+    display klc_version ::
+<|::
+else |>
+    display klc_usage ::
+    exit(2) ::
+<|::

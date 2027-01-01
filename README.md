@@ -1,7 +1,7 @@
 # Katlans Programming Language
 
 > **Author:** katrate (github.com/katrate)
-> **Version:** 1.11
+> **Version:** 1.12
 > **Extension:** `.kl`
 > **Pipeline:** `.kl` → Lexer → Parser → AST → CodeGen → C → `gcc` → Binary
 
@@ -464,6 +464,14 @@ their message instead and return a default value.
 - **Stage 3** — builds the Katlans-written code generator
   (`files/klc/kgen.kl`) and diffs the C it emits against `katlans.py emit`
   byte for byte, including error cases.
+- **Stage 4** — builds the self-hosted compiler driver
+  (`files/klc/klc.kl`) and diffs all three subcommands — `tokens`,
+  `astdump`, `emit` — against the reference over the corpus and every
+  generated case (including a missing path and a non-`.kl` warning
+  case). It also enforces that `klc_version` matches `KATLANS_VERSION`,
+  that the dispatcher's exit codes match argparse's, and smoke-tests
+  `klc build` / `klc run` — including the binary `klc` builds — against
+  `katlans.py` on `hello.kl`.
 
 Every stage compares raw bytes and exit codes; the only normalization is the
 absolute path in `File not found ... (resolved: ...)` messages, which the

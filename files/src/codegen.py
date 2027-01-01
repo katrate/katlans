@@ -359,7 +359,7 @@ VOID_BUILTINS = {
     "cxsend", "dsllpush",
     "dqdpushl", "dqdpushr",
     "fwrite", "fadd", "fdel", "fmkdir", "frmdir",
-    "onset", "oscd", "osrun", "osopen", "osclipset", "osnoti",
+    "onset", "oscd", "osopen", "osclipset", "osnoti",
     "jswrite", "csvwrite",
 
     # ── Phase 5 void built-ins ────────────────────

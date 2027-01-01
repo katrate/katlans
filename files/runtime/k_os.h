@@ -79,7 +79,31 @@ static inline void _k_os_mem(long long *total,long long *avail,long long *stotal
 static inline KVal *k_osrun(KVal *cmd) {
     char full[4096];
 #ifdef _WIN32
-    snprintf(full, sizeof(full), "%s", cmd->s);
+    /* Capture stdout/stderr the same way the POSIX branch does.  Without
+       this `out` and `err` were always empty on Windows and the child's
+       output leaked straight through, so callers such as klc's `build`
+       could not tell a clean compile from one full of warnings. */
+    char tmp_out[MAX_PATH], tmp_err[MAX_PATH];
+    const char *td = getenv("TEMP");
+    if (!td || !*td) td = getenv("TMP");
+    if (!td || !*td) td = ".";
+    static unsigned _k_osrun_seq = 0;
+    ++_k_osrun_seq;
+    snprintf(tmp_out, sizeof(tmp_out), "%s\\k_out_%lu_%u.txt", td,
+             (unsigned long)GetCurrentProcessId(), _k_osrun_seq);
+    snprintf(tmp_err, sizeof(tmp_err), "%s\\k_err_%lu_%u.txt", td,
+             (unsigned long)GetCurrentProcessId(), _k_osrun_seq);
+    /* `cmd /c` old-behavior quote stripping: when the command line starts
+       with a quote and has more than two quotes (our redirects add four),
+       cmd removes the FIRST and LAST quote, mangling both the program name
+       and the last redirect target.  `call` puts a bare word first so the
+       quoting survives; it is a no-op wrapper around an executable. */
+    if (cmd->s[0] == '"')
+        snprintf(full, sizeof(full), "call %s >\"%s\" 2>\"%s\"",
+                 cmd->s, tmp_out, tmp_err);
+    else
+        snprintf(full, sizeof(full), "%s >\"%s\" 2>\"%s\"", cmd->s,
+                 tmp_out, tmp_err);
 #else
     char tmp_out[64] = "/tmp/k_out_XXXXXX";
     char tmp_err[64] = "/tmp/k_err_XXXXXX";
@@ -89,16 +113,14 @@ static inline KVal *k_osrun(KVal *cmd) {
 #endif
     int code = system(full);
     KVal *r = kv_dict();
-#ifdef _WIN32
-    kdict_set(r->dict, "out",  kv_str(""));
-    kdict_set(r->dict, "err",  kv_str(""));
-    kdict_set(r->dict, "code", kv_int(code));
-#else
     KVal *out_v = k_fread(kv_str(tmp_out));
     KVal *err_v = k_fread(kv_str(tmp_err));
     remove(tmp_out); remove(tmp_err);
     kdict_set(r->dict, "out",  out_v->type==KT_VOID ? kv_str("") : out_v);
     kdict_set(r->dict, "err",  err_v->type==KT_VOID ? kv_str("") : err_v);
+#ifdef _WIN32
+    kdict_set(r->dict, "code", kv_int(code));
+#else
     kdict_set(r->dict, "code", kv_int(WEXITSTATUS(code)));
 #endif
     return r;
