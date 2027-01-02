@@ -39,7 +39,9 @@ Stage 4 (self-hosted compiler, runs once files/klc/klc.kl exists):
     exit codes match the reference's (0 for no arguments, 2 for an unknown
     command or a missing file), and smoke-tests `klc build` / `klc run`
     -- including the binary klc builds -- against the reference on
-    hello.kl.
+    hello.kl.  Finally it diffs `klc test` against
+    `python files/test_runner.py` for --list, --emit --fast and an exec
+    run of hello.kl, byte for byte.
 
 Usage:
     python bootstrap_check.py            # stage 0, plus whichever later stages exist
@@ -370,6 +372,22 @@ def run_ref_emit_raw(path):
     return r.stdout, r.returncode
 
 
+def run_ref_test(args):
+    """Raw stdout bytes + exit code of `test_runner.py` with extra args."""
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "test_runner.py")]
+                       + list(args),
+                       capture_output=True, timeout=300, cwd=PROJECT,
+                       env=REF_ENV)
+    return r.stdout, r.returncode
+
+
+def run_klc_test(klc, args):
+    """Raw stdout bytes + exit code of `klc test ...` (same arguments)."""
+    r = subprocess.run([klc, "test"] + list(args), capture_output=True,
+                       timeout=300, cwd=PROJECT)
+    return r.stdout, r.returncode
+
+
 def run_kgen(kgen, path):
     """Raw stdout bytes + exit code of the compiled code generator."""
     runtime = os.path.join(ROOT, "runtime", "katlans.h")
@@ -529,6 +547,29 @@ def stage4_klc(files):
             print(f"  {RED}DIFF{RESET} exit {want} expected, got "
                   f"{r.returncode}  {label}")
             mismatched.append(f"exit {label}")
+
+    # `klc test` mirrors files/test_runner.py: discovery, mode selection,
+    # per-test lines, summary and phase table.  Both sides run from the
+    # repo root -- the reference anchors on __file__, klc resolves the
+    # files/ base from the cwd -- so stdout diffs byte for byte.
+    for targs in (["--list"], ["--emit", "--fast"], ["hello.kl"]):
+        label = "test " + " ".join(targs)
+        try:
+            ref_out, ref_rc = run_ref_test(targs)
+            klc_out, klc_rc = run_klc_test(klc, targs)
+        except subprocess.TimeoutExpired:
+            print(f"  {RED}FAIL{RESET} {label}: timed out")
+            mismatched.append(label)
+            continue
+        if ref_out == klc_out and ref_rc == klc_rc:
+            print(f"  {GREEN}OK{RESET}   {label}  identical "
+                  f"(exit {ref_rc})")
+        else:
+            print(f"  {RED}DIFF{RESET} {label}  "
+                  f"(ref exit {ref_rc}, klc exit {klc_rc})")
+            for d in _first_diffs(ref_out, klc_out, label="klc"):
+                print(f"        | {d}")
+            mismatched.append(label)
 
     mismatched += stage4_smoke(klc, runtime)
     return mismatched

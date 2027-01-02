@@ -151,7 +151,11 @@ jobs:
         shell: pwsh
         run: |
           cd vscode-extension
-          (Get-Content package.json) -replace '"version": "1.0.0"', '"version": "${{ env.EXT_VERSION }}"' | Set-Content package.json
+          # Stamp the extracted release version over whatever is in
+          # package.json -- the old guard only matched "1.0.0", so any
+          # bumped version shipped a stale vsix (katlans-1.7.0.vsix for
+          # releases v1.11-v1.13).
+          (Get-Content package.json) -replace '"version": "[^"]+"', '"version": "${{ env.EXT_VERSION }}"' | Set-Content package.json
           npx @vscode/vsce package --allow-missing-repository --no-dependencies
           Move-Item katlans-*.vsix ..\
 

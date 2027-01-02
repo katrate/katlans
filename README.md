@@ -1,7 +1,7 @@
 # Katlans Programming Language
 
 > **Author:** katrate (github.com/katrate)
-> **Version:** 1.13
+> **Version:** 1.14
 > **Extension:** `.kl`
 > **Pipeline:** `.kl` → Lexer → Parser → AST → CodeGen → C → `gcc` → Binary
 

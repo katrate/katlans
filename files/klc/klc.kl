@@ -20,9 +20,9 @@ use "gen.kl" ::
 
 ~ Must match KATLANS_VERSION in files/katlans.py: stage 4 of
 ~ files/bootstrap_check.py fails when the two drift apart.
-klc_version = "1.13" ::
+klc_version = "1.14" ::
 
-klc_usage = "usage: klc <tokens|astdump|emit|build|run|version> [options]\n       klc <tokens|astdump|emit|build|run> <file.kl> [--runtime <path>] [-o <out>]" ::
+klc_usage = "usage: klc <tokens|astdump|emit|build|run|test|version> [options]\n       klc <tokens|astdump|emit|build|run> <file.kl> [--runtime <path>] [-o <out>]\n       klc test [--emit|--exec|--fast|--interactive|--update-golden|--list] [file.kl]" ::
 
 ~ ---------------------------------------------------------------------------
 ~  files/katlans.py _read: existence check, .kl-extension warning, then the
@@ -73,6 +73,527 @@ if rt == "" |>
         cand = "files" ++ "/" ++ "runtime" ++ "/" ++ "katlans.h" ::
     <|::
     rt = ospwd() ++ "/" ++ cand ::
+<|::
+
+~ ---------------------------------------------------------------------------
+~  `test` subcommand support -- a Katlans port of files/test_runner.py.
+~  Every literal below mirrors the reference byte for byte; stage 4 of
+~  files/bootstrap_check.py diffs `klc test ...` against the Python runner.
+~
+~  Two constraints shaped this code:
+~    * non-ASCII glyphs (em-dash, check mark) are assembled from their
+~      UTF-8 bytes with chr() so both compilers generate identical C for
+~      this file (the Python compiler would otherwise write temp .c files
+~      in the locale encoding on Windows);
+~    * colours follow the reference's sys.stdout.isatty() check via istty().
+~
+~  The reference wraps each test in a subprocess, so it can catch per-test
+~  timeouts and exceptions (its TIMEOUT/ERROR branches).  Here the pipeline
+~  runs in-process: a lex/parse error still exits through kerrat, and only
+~  the compiled test binary can time out (via osrunt).  Both are documented
+~  limitations; the parity corpus contains no failing sources.
+~ ---------------------------------------------------------------------------
+k_em = chr(226) ++ chr(128) ++ chr(148) ::
+k_tick = chr(226) ++ chr(156) ++ chr(147) ::
+
+~ test_runner.color(): wrap s in ANSI only when our stdout is a tty, the
+~ same check sys.stdout.isatty() performs in the reference.
+fxn dec <k_tcol> <s, code> |>
+    if istty() |>
+        return chr(27) ++ "[" ++ code ++ "m" ++ s ++ chr(27) ++ "[0m" ::
+    <|::
+    return s ::
+<|::
+
+~ Python str.rstrip() for a single line: the character set matches
+~ kisws, i.e. exactly what CPython's rstrip() removes.
+fxn dec <k_trstrip> <s> |>
+    b = Slen(s) ::
+    denta b > 0 |>
+        c = s[b - 1] ::
+        if c == " " &+ c == "\t" &+ c == "\n" &+ c == "\r" &+ c == chr(11) &+ c == chr(12) &+ c == chr(28) &+ c == chr(29) &+ c == chr(30) &+ c == chr(31) &+ c == chr(133) &+ c == chr(160) |>
+            b = b - 1 ::
+        <|::
+        else |>
+            halt ::
+        <|::
+    <|::
+    return fxn ksl <s, 0, b> ::
+<|::
+
+~ test_runner.ANSI_RE: drop ESC[<digits/;>m colour sequences, keep every
+~ other byte untouched (a partial sequence is copied through, exactly as
+~ the reference regex would leave it).
+fxn dec <k_tstripansi> <s> |>
+    out = "" ::
+    i = 0 ::
+    n = Slen(s) ::
+    denta i < n |>
+        matched = 0 ::
+        j = 0 ::
+        if s[i] == chr(27) && i + 2 < n && s[i + 1] == "[" |>
+            j = i + 2 ::
+            scanning = 1 ::
+            denta scanning == 1 && j < n |>
+                cj = ord(s[j]) ::
+                if cj > 47 && cj < 58 |>
+                    j = j + 1 ::
+                <|::
+                elif cj == 59 |>
+                    j = j + 1 ::
+                <|::
+                elif s[j] == "m" |>
+                    matched = 1 ::
+                    scanning = 0 ::
+                <|::
+                else |>
+                    scanning = 0 ::
+                <|::
+            <|::
+        <|::
+        if matched == 1 |>
+            i = j + 1 ::
+        <|::
+        else |>
+            out = out ++ s[i] ::
+            i = i + 1 ::
+        <|::
+    <|::
+    return out ::
+<|::
+
+~ test_runner.normalize(): strip colour, normalise line endings, rstrip
+~ every line, join, then strip the whole string.
+fxn dec <k_tnorm> <s> |>
+    s2 = fxn k_tstripansi <s> ::
+    s2 = fxn krep <s2, "\r\n", "\n"> ::
+    s2 = fxn krep <s2, "\r", "\n"> ::
+    parts = Schop(s2, "\n") ::
+    lt out = 0 ::
+    Lclear(out) ::
+    i = 0 ::
+    n = Llen(parts) ::
+    denta i < n |>
+        Ladd(out, fxn k_trstrip <Lget(parts, i)>) ::
+        i = i + 1 ::
+    <|::
+    return fxn kstrip <Sjoin("\n", out)> ::
+<|::
+
+~ str.splitlines() for the stripped texts this runner produces: "" has no
+~ lines, everything else splits on "\n".  (The reference would also split
+~ on \v/\f/\x85; test output never contains those.)
+fxn dec <k_tsplit> <s> |>
+    if s == "" |>
+        lt e = 0 ::
+        Lclear(e) ::
+        return e ::
+    <|::
+    return Schop(s, "\n") ::
+<|::
+
+~ str.splitlines()[-k:] joined back with "\n" (test_runner's detail[-14:]).
+~ s must already be stripped, like the reference's text.
+fxn dec <k_tlast> <s, k> |>
+    if s == "" |>
+        return "" ::
+    <|::
+    parts = Schop(s, "\n") ::
+    n = Llen(parts) ::
+    start = 0 ::
+    if n > k |>
+        start = n - k ::
+    <|::
+    lt out = 0 ::
+    Lclear(out) ::
+    i = start ::
+    denta i < n |>
+        Ladd(out, Lget(parts, i)) ::
+        i = i + 1 ::
+    <|::
+    return Sjoin("\n", out) ::
+<|::
+
+fxn dec <k_tstartswith> <s, pfx> |>
+    if Sfind(s, pfx) == 0 |>
+        return 1 ::
+    <|::
+    return 0 ::
+<|::
+
+~ Byte-wise string less-than for sorting test names.  UTF-8 byte order
+~ equals codepoint order, and Lsort is numeric-only, so hand-rolled here.
+fxn dec <k_tlt> <a, b> |>
+    na = Slen(a) ::
+    nb = Slen(b) ::
+    ans = -1 ::
+    i = 0 ::
+    denta i < na |>
+        if ans == -1 |>
+            if i < nb |>
+                ca = ord(a[i]) ::
+                cb = ord(b[i]) ::
+                if ca < cb |>
+                    ans = 1 ::
+                <|::
+                elif ca > cb |>
+                    ans = 0 ::
+                <|::
+            <|::
+            else |>
+                ans = 0 ::
+            <|::
+        <|::
+        i = i + 1 ::
+    <|::
+    if ans == -1 |>
+        if na < nb |>
+            ans = 1 ::
+        <|::
+        else |>
+            ans = 0 ::
+        <|::
+    <|::
+    return ans ::
+<|::
+
+~ Stable ascending sort of a string list (test_runner's sorted(set(...))).
+fxn dec <k_tsort> <lst> |>
+    lt res = 0 ::
+    Lclear(res) ::
+    n = Llen(lst) ::
+    i = 0 ::
+    denta i < n |>
+        v = Lget(lst, i) ::
+        pos = Llen(res) ::
+        j = 0 ::
+        m = Llen(res) ::
+        denta j < m |>
+            w = Lget(res, j) ::
+            ltv = fxn k_tlt <v, w> ::
+            if ltv == 1 |>
+                pos = j ::
+                halt ::
+            <|::
+            j = j + 1 ::
+        <|::
+        Linsert(res, pos, v) ::
+        i = i + 1 ::
+    <|::
+    return res ::
+<|::
+
+~ test_runner.find_test_files(): sorted test_*.kl plus the four fixed
+~ foundation tests (deduped -- test_all.kl matches both lists).
+fxn dec <k_test_discover> <base> |>
+    lt names = 0 ::
+    Lclear(names) ::
+    entries = flist(base) ::
+    i = 0 ::
+    n = Llen(entries) ::
+    denta i < n |>
+        e = Lget(entries, i) ::
+        if Sfind(e, "test_") == 0 && fext(e) == ".kl" |>
+            Ladd(names, e) ::
+        <|::
+        i = i + 1 ::
+    <|::
+    lt fixed = 0 ::
+    Lclear(fixed) ::
+    Ladd(fixed, "hello.kl") ::
+    Ladd(fixed, "control.kl") ::
+    Ladd(fixed, "functions.kl") ::
+    Ladd(fixed, "test_all.kl") ::
+    j = 0 ::
+    denta j < 4 |>
+        f2 = Lget(fixed, j) ::
+        if fexists(base ++ "/" ++ f2) && !&Lhas(names, f2) |>
+            Ladd(names, f2) ::
+        <|::
+        j = j + 1 ::
+    <|::
+    srt = fxn k_tsort <names> ::
+    return srt ::
+<|::
+
+~ The emit/build/run pipeline in one place: read, lex, parse, generate,
+~ return the C source stripped exactly like test_runner's
+~ `result.stdout.strip()`.  klc_read already mirrors _read's missing-file
+~ exit and non-.kl warning; the caller checks existence first so a missing
+~ test becomes a per-test FAIL instead of killing the suite.
+fxn dec <k_testgen> <path, rtv, kw, bm, vm> |>
+    rd = fxn klc_read <path> ::
+    src = Aget(rd, "src") ::
+    fname = Aget(rd, "fname") ::
+    root = fdir(path) ::
+    runtime = rtv ::
+
+    lt outl = 0 ::
+    Lclear(outl) ::
+    lt funcs = 0 ::
+    Lclear(funcs) ::
+    lt classes = 0 ::
+    Lclear(classes) ::
+    lt fwds = 0 ::
+    Lclear(fwds) ::
+    lt incl = 0 ::
+    Lclear(incl) ::
+    lt d0 = 0 ::
+    Lclear(d0) ::
+    lt decl = 0 ::
+    Lclear(decl) ::
+    Ladd(decl, d0) ::
+    ad ctypes = { "", "" } ::
+
+    ad g =
+        { "out", outl }
+        ; { "indent", 0 }
+        ; { "funcs", funcs }
+        ; { "classes", classes }
+        ; { "fwds", fwds }
+        ; { "included", incl }
+        ; { "ctypes", ctypes }
+        ; { "declared", decl }
+        ; { "runtime", runtime }
+        ; { "fname", fname }
+        ; { "root", root }
+        ; { "kw", kw }
+        ; { "bmap", bm }
+        ; { "vmap", vm }
+        ::
+
+    ad st = { "src", src }; { "pos", 0 }; { "line", 1 }; { "col", 1 }; { "fname", fname }; { "source", src } ::
+
+    fxn klex <st, kw> ::
+
+    Aset(st, "pos", 0) ::
+    Aset(st, "angle_depth", 0) ::
+    Aset(st, "kw", kw) ::
+
+    lt ls = 0 ::
+    Lclear(ls) ::
+    Ladd(ls, 0) ::
+    i = 0 ::
+    n = Slen(src) ::
+    denta i < n |>
+        if src[i] == "\n" |>
+            Ladd(ls, i + 1) ::
+        <|::
+        i = i + 1 ::
+    <|::
+    Aset(st, "line_starts", ls) ::
+
+    prog = fxn kparse <st> ::
+
+    fxn kgen_program <g, prog> ::
+
+    joined = fxn kjoin <Aget(g, "out"), "\n"> ::
+    return fxn kstrip <joined> ::
+<|::
+
+~ test_runner.emit_test(): does the file produce plausible C?
+fxn dec <k_test_emit> <path, rtv, kw, bm, vm> |>
+    ad r = { "ok", 0 }; { "msg", "" } ::
+    if !&fexists(path) |>
+        Aset(r, "msg", "[Error] File not found: " ++ path) ::
+        return r ::
+    <|::
+    c = fxn k_testgen <path, rtv, kw, bm, vm> ::
+    if c == "" |>
+        Aset(r, "msg", "Empty C output") ::
+        return r ::
+    <|::
+    lt miss = 0 ::
+    Lclear(miss) ::
+    if Sfind(c, "#include") < 0 |>
+        Ladd(miss, "Preamble (katlans.h include)") ::
+    <|::
+    if Sfind(c, "int main(void)") < 0 |>
+        Ladd(miss, "Main function") ::
+    <|::
+    if Sfind(c, "return 0;") < 0 |>
+        Ladd(miss, "Return statement") ::
+    <|::
+    if Llen(miss) > 0 |>
+        Aset(r, "msg", "Missing: " ++ Sjoin(", ", miss)) ::
+        return r ::
+    <|::
+    Aset(r, "ok", 1) ::
+    ncn = Scount(c, "\n") + 1 ::
+    Aset(r, "msg", S(ncn) ++ " lines of C generated") ::
+    return r ::
+<|::
+
+~ test_runner._exec_once(): compile the test to a real binary, run it with
+~ the 120s deadline (stdin NUL, captured output), then apply the
+~ FAILED / golden / exit-0 message rules.  gcc == "" means gcc was not
+~ found: the reference's `katlans run` then fails with
+~ Compiler.compile()'s no-compiler message, which becomes this test's
+~ failure detail (the reference never auto-downloads from the runner).
+fxn dec <k_test_exec> <path, upd, gcc, base, rtv, kw, bm, vm, tick> |>
+    ad r = { "ok", 0 }; { "msg", "" } ::
+    if !&fexists(path) |>
+        Aset(r, "msg", "[Error] File not found: " ++ path) ::
+        return r ::
+    <|::
+    c = fxn k_testgen <path, rtv, kw, bm, vm> ::
+    if gcc == "" |>
+        ~ Compiler.compile()'s no-gcc message, surfaced through the
+        ~ reference's `[Compile Error]` wrapper (print to stdout, exit 1,
+        ~ test_runner keeps the stripped stdout as the failure detail).
+        Aset(r, "msg", "[Compile Error]\nNo C compiler found. Install MinGW (winget install BrechtSanders.WinLibs.MCF.UCRT)\n  or add gcc to your PATH.") ::
+        return r ::
+    <|::
+    ~ temp .c + binary, exactly like the run branch
+    tmpd = osget("TEMP") ::
+    if type(tmpd) == "void" |>
+        tmpd = "" ::
+    <|::
+    if tmpd == "" |>
+        tmpd = osget("TMP") ::
+        if type(tmpd) == "void" |>
+            tmpd = "" ::
+        <|::
+    <|::
+    if tmpd == "" |>
+        tmpd = "/tmp" ::
+        if !&fexists(tmpd) |>
+            tmpd = "." ::
+        <|::
+    <|::
+    cfile = tmpd ++ "/" ++ "klc_" ++ cruuid() ++ ".c" ::
+    fwrite(cfile, c) ::
+    binext = "" ::
+    if Aget(ossys(), "os") == "Windows" |>
+        binext = ".exe" ::
+    <|::
+    bin = tmpd ++ "/" ++ "klc_" ++ cruuid() ++ binext ::
+    rtdir = fdir(rtv) ::
+    gcmd = gcc ++ " \"" ++ cfile ++ "\" -o \"" ++ bin ++ "\" -I\"" ++ rtdir ++ "\" -lm -O2 -Wall -Wno-unused-variable -Wno-unused-value -Wno-implicit-function-declaration" ::
+    if Aget(ossys(), "os") == "Windows" |>
+        gcmd = gcmd ++ " -lws2_32 -lcomctl32 -lgdi32" ::
+    <|::
+    else |>
+        gcmd = gcmd ++ " -lncurses" ::
+    <|::
+    cres = osrun(gcmd) ::
+    fdel(cfile) ::
+    if Aget(cres, "code") =\ 0 |>
+        ~ Reference: print("[Compile Error]\n" + stderr), exit 1, and
+        ~ test_runner keeps the last 14 lines of that stdout.
+        detail = fxn krep <Aget(cres, "err"), "\r\n", "\n"> ::
+        full = "[Compile Error]\n" ++ detail ::
+        picked = fxn kstrip <full> ::
+        Aset(r, "msg", fxn k_tlast <picked, 14>) ::
+        return r ::
+    <|::
+    child = osrunt("\"" ++ bin ++ "\"", 120) ::
+    fdel(bin) ::
+    if Aget(child, "timeout") |>
+        Aset(r, "msg", "timed out after 120s (blocked on I/O or network?)") ::
+        return r ::
+    <|::
+    code = Aget(child, "code") ::
+    if code =\ 0 |>
+        ~ Reference: (err.strip() or out.strip()), last 14 lines.  The
+        ~ reference decodes both pipes as text, which normalises \r\n.
+        erraw = Aget(child, "err") ::
+        errn = fxn krep <erraw, "\r\n", "\n"> ::
+        e2 = fxn kstrip <errn> ::
+        outraw = Aget(child, "out") ::
+        outn = fxn krep <outraw, "\r\n", "\n"> ::
+        o2 = fxn kstrip <outn> ::
+        pick = e2 ::
+        if e2 == "" |>
+            pick = o2 ::
+        <|::
+        Aset(r, "msg", fxn k_tlast <pick, 14>) ::
+        return r ::
+    <|::
+    norm = fxn k_tnorm <Aget(child, "out")> ::
+    ~ A failing assertion must fail the run even if the process exits 0.
+    if Sfind(norm, "FAILED") > -1 |>
+        parts = fxn k_tsplit <norm> ::
+        lt bad = 0 ::
+        Lclear(bad) ::
+        ni = 0 ::
+        nn = Llen(parts) ::
+        denta ni < nn |>
+            ln = Lget(parts, ni) ::
+            if Sfind(ln, "FAILED") > -1 |>
+                Ladd(bad, ln) ::
+            <|::
+            ni = ni + 1 ::
+        <|::
+        first = fxn kstrip <Lget(bad, 0)> ::
+        bn = Llen(bad) ::
+        Aset(r, "msg", S(bn) ++ " assertion(s) failed: " ++ first) ::
+        return r ::
+    <|::
+    expdir = base ++ "/expected" ::
+    epath = expdir ++ "/" ++ Sremsuffix(fbase(path), ".kl") ++ ".out" ::
+    if upd == 1 |>
+        if !&fisdir(expdir) |>
+            fmkdir(expdir) ::
+        <|::
+        fwrite(epath, norm ++ "\n") ::
+        Aset(r, "ok", 1) ::
+        al0 = fxn k_tsplit <norm> ::
+        a0n = Llen(al0) ::
+        Aset(r, "msg", "golden updated (" ++ S(a0n) ++ " lines)") ::
+        return r ::
+    <|::
+    if fexists(epath) |>
+        expsrc = fread(epath) ::
+        expected = fxn k_tnorm <expsrc> ::
+        if norm == expected |>
+            al = fxn k_tsplit <norm> ::
+            aln = Llen(al) ::
+            Aset(r, "ok", 1) ::
+            Aset(r, "msg", S(aln) ++ " lines match golden file") ::
+            return r ::
+        <|::
+        else |>
+            al = fxn k_tsplit <norm> ::
+            bl = fxn k_tsplit <expected> ::
+            m = Llen(al) ::
+            if Llen(bl) > m |>
+                m = Llen(bl) ::
+            <|::
+            msg2 = "" ::
+            k = 0 ::
+            denta k < m |>
+                av = "<missing>" ::
+                if k < Llen(al) |>
+                    av = Lget(al, k) ::
+                <|::
+                bv = "<missing>" ::
+                if k < Llen(bl) |>
+                    bv = Lget(bl, k) ::
+                <|::
+                if av =\ bv |>
+                    kn = k + 1 ::
+                    msg2 = "output mismatch at line " ++ S(kn) ++ "\n      expected: " ++ bv ++ "\n      actual:   " ++ av ::
+                    halt ::
+                <|::
+                k = k + 1 ::
+            <|::
+            if msg2 == "" |>
+                msg2 = "output mismatch" ::
+            <|::
+            Aset(r, "msg", msg2) ::
+            return r ::
+        <|::
+    <|::
+    asserts = Scount(norm, tick) ::
+    if asserts > 0 |>
+        Aset(r, "ok", 1) ::
+        Aset(r, "msg", "exit 0, " ++ S(asserts) ++ " assertions passed") ::
+        return r ::
+    <|::
+    Aset(r, "ok", 1) ::
+    Aset(r, "msg", "exit 0") ::
+    return r ::
 <|::
 
 args = cliargs() ::
@@ -654,6 +1175,386 @@ elif cmd == "run" |>
     <|::
 
     exit(Aget(child, "code")) ::
+<|::
+elif cmd == "test" |>
+    ~ files/test_runner.py main(): flags, discovery, mode, per-test
+    ~ execution, summary, phase table.  Exit codes mirror the reference:
+    ~ argparse rejects unknown/duplicate options with 2, the runner exits
+    ~ 1 when any test failed, 0 otherwise.  Like the other klc branches
+    ~ only the codes are contract; the wording is compared byte for byte
+    ~ against the Python runner by bootstrap stage 4.
+    emit_f = 0 ::
+    exec_f = 0 ::
+    fast_f = 0 ::
+    int_f = 0 ::
+    upd_f = 0 ::
+    list_f = 0 ::
+    file = "" ::
+    nfile = 0 ::
+    i = 1 ::
+    nargs = Llen(args) ::
+    denta i < nargs |>
+        a = Lget(args, i) ::
+        if a == "--emit" |>
+            emit_f = 1 ::
+        <|::
+        elif a == "--exec" |>
+            exec_f = 1 ::
+        <|::
+        elif a == "--fast" |>
+            fast_f = 1 ::
+        <|::
+        elif a == "--interactive" |>
+            int_f = 1 ::
+        <|::
+        elif a == "--update-golden" |>
+            upd_f = 1 ::
+        <|::
+        elif a == "--list" |>
+            list_f = 1 ::
+        <|::
+        elif Sfind(a, "-") == 0 |>
+            ~ argparse rejects unknown options with exit 2.  (`--` as a
+            ~ positional separator and --flag abbreviations are argparse
+            ~ features this scan does not reproduce; documented divergence.)
+            display klc_usage ::
+            exit(2) ::
+        <|::
+        else |>
+            nfile = nfile + 1 ::
+            file = a ::
+        <|::
+        i = i + 1 ::
+    <|::
+    if nfile > 1 |>
+        display klc_usage ::
+        exit(2) ::
+    <|::
+
+    ~ SLOW_TESTS / INTERACTIVE_TESTS from the reference.
+    lt slow_t = 0 ::
+    Lclear(slow_t) ::
+    Ladd(slow_t, "test_phase4.kl") ::
+    Ladd(slow_t, "test_phase5.kl") ::
+    Ladd(slow_t, "test_ui.kl") ::
+    Ladd(slow_t, "test_vis.kl") ::
+    lt int_t = 0 ::
+    Lclear(int_t) ::
+    Ladd(int_t, "test_ui_window.kl") ::
+
+    ~ Discovery base: the reference hardcodes its own directory (files/),
+    ~ which klc cannot know, so prefer tests in the cwd, then files/ below
+    ~ it.  From the repo root this selects files/, matching the reference.
+    base = "." ::
+    names = fxn k_test_discover <"."> ::
+    if Llen(names) == 0 |>
+        if fisdir("files") |>
+            base = "files" ::
+            names = fxn k_test_discover <"files"> ::
+        <|::
+    <|::
+
+    if list_f == 1 |>
+        display "Katlans Test Files:" ::
+        li = 0 ::
+        ln = Llen(names) ::
+        denta li < ln |>
+            nm = Lget(names, li) ::
+            mark = "" ::
+            if Lhas(slow_t, nm) |>
+                mark = " (slow)" ::
+            <|::
+            display "  " ++ nm ++ mark ::
+            li = li + 1 ::
+        <|::
+        exit(0) ::
+    <|::
+
+    ~ Mode: --emit wins, then --exec, then compiler detection
+    ~ (have_c_compiler(): gcc --version, then the MinGW cache; the
+    ~ reference also tries clang/cc, klc checks gcc only).
+    mode = "" ::
+    if emit_f == 1 |>
+        mode = "emit" ::
+    <|::
+    else |>
+        if exec_f == 1 |>
+            mode = "exec" ::
+        <|::
+        else |>
+            havecc = 0 ::
+            chk0 = osrun("gcc --version") ::
+            if Aget(chk0, "code") == 0 |>
+                havecc = 1 ::
+            <|::
+            if havecc == 0 |>
+                if fexists(Aget(ossys(), "home") ++ "/.katlans/mingw64/bin/gcc.exe") |>
+                    havecc = 1 ::
+                <|::
+            <|::
+            if havecc == 1 |>
+                mode = "exec" ::
+            <|::
+            else |>
+                y1s = "  [!] No C compiler found " ++ k_em ++ " falling back to structural checks." ::
+                y1 = fxn k_tcol <y1s, "33"> ::
+                display y1 ::
+                y2s = "  [!] These tests do NOT execute your program. Run 'katlans setup'." ::
+                y2 = fxn k_tcol <y2s, "33"> ::
+                display y2 ::
+                mode = "emit" ::
+            <|::
+        <|::
+    <|::
+
+    ~ Resolve the file list exactly like main(): an explicit argument is
+    ~ joined onto the base when that file exists, otherwise used raw;
+    ~ discovery applies the INTERACTIVE/SLOW filters (never to an
+    ~ explicit file).
+    lt tpaths = 0 ::
+    Lclear(tpaths) ::
+    if nfile == 1 |>
+        tp = file ::
+        if !&fxn kisabs <file> |>
+            cand2 = base ++ "/" ++ file ::
+            if fexists(cand2) |>
+                tp = cand2 ::
+            <|::
+        <|::
+        Ladd(tpaths, tp) ::
+    <|::
+    else |>
+        di = 0 ::
+        dn = Llen(names) ::
+        denta di < dn |>
+            nm2 = Lget(names, di) ::
+            keep = 1 ::
+            if int_f == 0 && Lhas(int_t, nm2) |>
+                keep = 0 ::
+            <|::
+            if fast_f == 1 && upd_f == 0 && Lhas(slow_t, nm2) |>
+                keep = 0 ::
+            <|::
+            if keep == 1 |>
+                Ladd(tpaths, base ++ "/" ++ nm2) ::
+            <|::
+            di = di + 1 ::
+        <|::
+    <|::
+
+    if Llen(tpaths) == 0 |>
+        nf = fxn k_tcol <"No test files found!", "31"> ::
+        display nf ::
+        exit(1) ::
+    <|::
+
+    ~ gcc for the exec loop, plus the child environment _exec_once builds:
+    ~ KATLANS_HEADLESS setdefault and the MinGW cache prepended to PATH
+    ~ (done once -- onset mutates our own env, so repeating it would stack).
+    gcc = "" ::
+    if mode == "exec" |>
+        gcc = "gcc" ::
+        chk1 = osrun("gcc --version") ::
+        if Aget(chk1, "code") =\ 0 |>
+            gcc = Aget(ossys(), "home") ++ "/.katlans/mingw64/bin/gcc.exe" ::
+            if !&fexists(gcc) |>
+                gcc = "" ::
+            <|::
+        <|::
+        hv = osget("KATLANS_HEADLESS") ::
+        if type(hv) == "void" |>
+            onset("KATLANS_HEADLESS", "1") ::
+        <|::
+        mingw = Aget(ossys(), "home") ++ "/.katlans/mingw64/bin" ::
+        if fisdir(mingw) |>
+            oldp = osget("PATH") ::
+            if type(oldp) == "void" |>
+                oldp = "" ::
+            <|::
+            psep = ":" ::
+            if Aget(ossys(), "os") == "Windows" |>
+                psep = ";" ::
+            <|::
+            onset("PATH", mingw ++ psep ++ oldp) ::
+        <|::
+    <|::
+
+    h1 = fxn k_tcol <"\n  ========================================", "36"> ::
+    display h1 ::
+    h2s = "  =   Katlans Test Suite  [" ++ mode ++ "]" ::
+    h2 = fxn k_tcol <h2s, "36"> ::
+    display h2 ::
+    h3 = fxn k_tcol <"  ========================================\n", "36"> ::
+    display h3 ::
+
+    passed = 0 ::
+    failed = 0 ::
+    lt cache = 0 ::
+    Lclear(cache) ::
+    ti = 0 ::
+    tn = Llen(tpaths) ::
+    denta ti < tn |>
+        tp = Lget(tpaths, ti) ::
+        nm3 = fbase(tp) ::
+        ok = 0 ::
+        msg = "" ::
+        if mode == "exec" |>
+            res = fxn k_test_exec <tp, upd_f, gcc, base, rt, kwmap, bmap, vmap, k_tick> ::
+            ok = Aget(res, "ok") ::
+            msg = Aget(res, "msg") ::
+            ~ exec_test(): a timeout may be the machine, not the test
+            ~ (antivirus scanning a fresh binary) -- retry once.
+            to1 = 0 ::
+            if ok == 0 |>
+                to1 = fxn k_tstartswith <msg, "timed out"> ::
+            <|::
+            if to1 == 1 |>
+                res2 = fxn k_test_exec <tp, upd_f, gcc, base, rt, kwmap, bmap, vmap, k_tick> ::
+                ok = Aget(res2, "ok") ::
+                msg = Aget(res2, "msg") ::
+                if ok == 1 |>
+                    msg = msg ++ "  [passed on retry]" ::
+                <|::
+                else |>
+                    msg = msg ++ "  [timed out twice]" ::
+                <|::
+            <|::
+        <|::
+        else |>
+            res = fxn k_test_emit <tp, rt, kwmap, bmap, vmap> ::
+            ok = Aget(res, "ok") ::
+            msg = Aget(res, "msg") ::
+        <|::
+        head = "  Testing " ++ nm3 ++ " ... " ::
+        if ok == 1 |>
+            okc = fxn k_tcol <"OK", "32"> ::
+            display head ++ okc ::
+            display "    " ++ msg ::
+            passed = passed + 1 ::
+        <|::
+        else |>
+            fc = fxn k_tcol <"FAIL", "31"> ::
+            display head ++ fc ::
+            if msg =\ "" |>
+                mparts = Schop(msg, "\n") ::
+                mi = 0 ::
+                mn = Llen(mparts) ::
+                denta mi < mn |>
+                    ml = Lget(mparts, mi) ::
+                    mred = fxn k_tcol <ml, "31"> ::
+                    display "    " ++ mred ::
+                    mi = mi + 1 ::
+                <|::
+            <|::
+            failed = failed + 1 ::
+        <|::
+        ad ce = { "p", tp }; { "ok", ok } ::
+        Ladd(cache, ce) ::
+        ti = ti + 1 ::
+    <|::
+
+    display "" ::
+    tot = passed + failed ::
+    ps = "  " ++ fxn k_tcol <"Passed:", "32"> ++ " " ++ S(passed) ++ "  " ++ fxn k_tcol <"Failed:", "31"> ++ " " ++ S(failed) ++ "  Total: " ++ S(tot) ::
+    display ps ::
+
+    if mode == "emit" |>
+        ys = "  (structural checks only " ++ k_em ++ " nothing was executed)" ::
+        yc = fxn k_tcol <ys, "33"> ::
+        display yc ::
+    <|::
+
+    display "" ::
+    pht = fxn k_tcol <"  Phase Summary:", "36"> ::
+    display pht ::
+
+    lt phnames = 0 ::
+    Lclear(phnames) ::
+    Ladd(phnames, "1 - Foundation") ::
+    Ladd(phnames, "2 - Core") ::
+    Ladd(phnames, "3 - Standard Lib") ::
+    Ladd(phnames, "4 - Extended") ::
+    Ladd(phnames, "5 - Power Modules") ::
+    lt phf1 = 0 ::
+    Lclear(phf1) ::
+    Ladd(phf1, "hello.kl") ::
+    Ladd(phf1, "control.kl") ::
+    Ladd(phf1, "functions.kl") ::
+    Ladd(phf1, "test_all.kl") ::
+    lt phf2 = 0 ::
+    Lclear(phf2) ::
+    Ladd(phf2, "test_phase2.kl") ::
+    lt phf3 = 0 ::
+    Lclear(phf3) ::
+    Ladd(phf3, "test_phase3.kl") ::
+    lt phf4 = 0 ::
+    Lclear(phf4) ::
+    Ladd(phf4, "test_phase4.kl") ::
+    lt phf5 = 0 ::
+    Lclear(phf5) ::
+    Ladd(phf5, "test_phase5.kl") ::
+    lt phfiles = 0 ::
+    Lclear(phfiles) ::
+    Ladd(phfiles, phf1) ::
+    Ladd(phfiles, phf2) ::
+    Ladd(phfiles, phf3) ::
+    Ladd(phfiles, phf4) ::
+    Ladd(phfiles, phf5) ::
+    ppi = 0 ::
+    denta ppi < 5 |>
+        pname = Lget(phnames, ppi) ::
+        pfl = Lget(phfiles, ppi) ::
+        lt parts = 0 ::
+        Lclear(parts) ::
+        pfi = 0 ::
+        pfn = Llen(pfl) ::
+        denta pfi < pfn |>
+            pf = Lget(pfl, pfi) ::
+            key = base ++ "/" ++ pf ::
+            found = 0 ::
+            okv = 0 ::
+            ci = 0 ::
+            cn = Llen(cache) ::
+            denta ci < cn |>
+                ce2 = Lget(cache, ci) ::
+                if Aget(ce2, "p") == key |>
+                    found = 1 ::
+                    okv = Aget(ce2, "ok") ::
+                    halt ::
+                <|::
+                ci = ci + 1 ::
+            <|::
+            seg = "" ::
+            if found == 1 |>
+                if okv == 1 |>
+                    seg = fxn k_tcol <"OK", "32"> ::
+                <|::
+                else |>
+                    seg = fxn k_tcol <"FAIL", "31"> ::
+                <|::
+            <|::
+            else |>
+                if fexists(key) |>
+                    seg = fxn k_tcol <"?", "33"> ::
+                <|::
+                else |>
+                    seg = fxn k_tcol <"-", "33"> ::
+                <|::
+            <|::
+            Ladd(parts, seg) ::
+            pfi = pfi + 1 ::
+        <|::
+        pline = "    Phase " ++ pname ++ ": " ++ Sjoin(" ", parts) ::
+        display pline ::
+        ppi = ppi + 1 ::
+    <|::
+
+    if failed == 0 |>
+        exit(0) ::
+    <|::
+    else |>
+        exit(1) ::
+    <|::
 <|::
 elif cmd == "version" |>
     display klc_version ::
